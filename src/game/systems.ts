@@ -884,15 +884,15 @@ export function isPlayerSafelyHidden(player: Player): boolean {
 export function canPlayerDamageKiller(
   player: Player,
   killer: Killer,
-  map: WorldMap,
+  _map: WorldMap,
   projectileFromVent?: boolean
 ): boolean {
   if (killer.state === 'downed') return false;
   if (killer.floor !== player.floor) return false;
-  if (map.mapId === 'factoria') {
-    const attackerInVent = projectileFromVent !== undefined ? projectileFromVent : player.inVent;
-    if (attackerInVent !== killer.inVent) return false;
-  }
+  const attackerInVent = projectileFromVent !== undefined ? projectileFromVent : player.inVent;
+  // Player MUST be outside a ventilation duct to attack or inflict damage on any enemy
+  if (attackerInVent) return false;
+  if (killer.inVent) return false;
   return true;
 }
 
@@ -1681,9 +1681,9 @@ export function stepPlayerDriving(
 
   if (!car.broken && car.fuel > 0 && inputMag > 0.05) {
     const targetAng = Math.atan2(moveY, moveX);
-    car.angle = lerpAngle(car.angle, targetAng, Math.min(1, 7.2 * dt));
-    const maxSpeed = 405;
-    const accel = 460;
+    car.angle = lerpAngle(car.angle, targetAng, Math.min(1, 7.5 * dt));
+    const maxSpeed = 520;
+    const accel = 680;
     const desiredVx = Math.cos(car.angle) * maxSpeed * Math.min(1, inputMag);
     const desiredVy = Math.sin(car.angle) * maxSpeed * Math.min(1, inputMag);
     car.vx += (desiredVx - car.vx) * Math.min(1, (accel / maxSpeed) * 2.6 * dt);

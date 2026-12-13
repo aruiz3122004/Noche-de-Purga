@@ -33,6 +33,7 @@ import {
   castLightRay,
   clamp,
   dist,
+  hasUnobstructedMeleePath,
   lerp,
   lerpAngle,
   normalizeAngle,
@@ -1040,16 +1041,10 @@ export class PurgeGameEngine {
       return;
     }
 
-    // Strict La Factoría bidirectional vent combat isolation:
-    // While inside a ventilation duct, player CANNOT attack or damage enemies outside/above the duct!
-    if (this.mapId === 'factoria' && this.player.inVent) {
-      const hasVentPursuer = this.killers.some(
-        (k) => k.state !== 'downed' && k.floor === this.player.floor && k.inVent
-      );
-      if (!hasVentPursuer) {
-        this.showTipOnce('vent_no_attack', 'Sin alcance desde el ducto', 1.5);
-        return;
-      }
+    // Realistic vent physics: player CANNOT attack or inflict damage while inside a ventilation duct!
+    if (this.player.inVent) {
+      this.showTipOnce('vent_no_attack', 'Sal del ducto para atacar', 1.6);
+      return;
     }
 
     if (this.player.reloadTimer > 0) {
@@ -1105,7 +1100,18 @@ export class PurgeGameEngine {
         if (d <= reach + k.radius) {
           const angToKiller = Math.atan2(k.y - this.player.y, k.x - this.player.x);
           const diff = Math.abs(normalizeAngle(angToKiller - this.player.facing));
-          if (diff <= arcHalf || d < 42) {
+          if (
+            (diff <= arcHalf || d < 42) &&
+            hasUnobstructedMeleePath(
+              this.player.x,
+              this.player.y,
+              k.x,
+              k.y,
+              this.map.walls,
+              this.map.doorways,
+              this.player.floor
+            )
+          ) {
             const knockX = Math.cos(angToKiller) * knock;
             const knockY = Math.sin(angToKiller) * knock;
             const res = applyDamageToKiller(k, dmg, knockX, knockY, stun);
@@ -1119,14 +1125,25 @@ export class PurgeGameEngine {
         }
       }
 
-      // Allow defending against traitorous companions (strictly blocked while inside a Factoría vent!)
-      if (!(this.mapId === 'factoria' && this.player.inVent)) {
+      // Allow defending against traitorous companions (strictly blocked while inside a vent or through walls!)
+      if (!this.player.inVent) {
         for (const c of this.companions) {
           if (!c.alive || !c.betrayed || c.floor !== this.player.floor) continue;
           const d = dist(this.player.x, this.player.y, c.x, c.y);
           if (d <= reach + c.radius) {
             const ang = Math.atan2(c.y - this.player.y, c.x - this.player.x);
-            if (Math.abs(normalizeAngle(ang - this.player.facing)) <= arcHalf || d < 42) {
+            if (
+              (Math.abs(normalizeAngle(ang - this.player.facing)) <= arcHalf || d < 42) &&
+              hasUnobstructedMeleePath(
+                this.player.x,
+                this.player.y,
+                c.x,
+                c.y,
+                this.map.walls,
+                this.map.doorways,
+                this.player.floor
+              )
+            ) {
               hitAny = true;
               c.vx += Math.cos(ang) * 280;
               c.vy += Math.sin(ang) * 280;
@@ -1141,7 +1158,18 @@ export class PurgeGameEngine {
 
         if (this.superBoss.active && this.superBoss.floor === this.player.floor) {
           const db = dist(this.player.x, this.player.y, this.superBoss.x, this.superBoss.y);
-          if (db <= reach + this.superBoss.radius) {
+          if (
+            db <= reach + this.superBoss.radius &&
+            hasUnobstructedMeleePath(
+              this.player.x,
+              this.player.y,
+              this.superBoss.x,
+              this.superBoss.y,
+              this.map.walls,
+              this.map.doorways,
+              this.player.floor
+            )
+          ) {
             hitAny = true;
             this.spawnParticles(this.superBoss.x, this.superBoss.y, this.superBoss.floor, 12, 'spark', '#fbbf24', 180);
             this.audio.playBatImpact();

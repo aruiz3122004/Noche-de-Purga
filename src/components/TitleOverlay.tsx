@@ -150,6 +150,26 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
       ) : (
         /* STEP 2: Unboxed white-typography match setup (fully responsive in mobile landscape!) */
         <>
+          {/* Top-right corner actions (far right edge of screen on desktop & mobile) */}
+          <div className="fixed top-4 sm:top-6 right-5 sm:right-12 md:right-16 z-30 pointer-events-auto flex items-center gap-5 sm:gap-7">
+            <button
+              type="button"
+              onClick={onOpenConfig}
+              className="font-hud text-xs sm:text-sm font-semibold tracking-[0.2em] uppercase text-white/80 hover:text-white border-b border-white/30 hover:border-[#dc2626] pb-0.5 cursor-pointer transition-colors hud-text-shadow"
+            >
+              Configuración
+            </button>
+
+            <button
+              type="button"
+              data-back-btn="true"
+              onClick={() => setStep('landing')}
+              className="font-hud text-xs sm:text-sm font-semibold tracking-[0.2em] uppercase text-white/75 hover:text-white border-b border-white/25 hover:border-white pb-0.5 cursor-pointer transition-colors hud-text-shadow"
+            >
+              Volver
+            </button>
+          </div>
+
           <div className="relative z-10 flex-1 flex items-center px-5 sm:px-12 md:px-20 py-4 [@media(max-height:520px)]:py-2.5">
             <div className="pointer-events-auto max-w-[680px] [@media(max-height:520px)]:max-w-full w-full flex flex-col items-start gap-6 [@media(max-height:520px)]:gap-3">
               <div className="flex items-center justify-between gap-4 w-full">
@@ -158,25 +178,6 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                     NOCHE DE PURGA
                   </h2>
                   <div className="w-20 h-[1.5px] bg-[#dc2626] mt-2 [@media(max-height:520px)]:mt-1.5" />
-                </div>
-
-                <div className="flex items-center gap-4 sm:gap-6">
-                  <button
-                    type="button"
-                    onClick={onOpenConfig}
-                    className="font-hud text-xs sm:text-sm font-semibold tracking-[0.2em] uppercase text-white/75 hover:text-white border-b border-white/30 hover:border-[#dc2626] pb-0.5 cursor-pointer transition-colors hud-text-shadow"
-                  >
-                    Configuración
-                  </button>
-
-                  <button
-                    type="button"
-                    data-back-btn="true"
-                    onClick={() => setStep('landing')}
-                    className="font-hud text-xs sm:text-sm font-semibold tracking-[0.2em] uppercase text-white/70 hover:text-white border-b border-white/25 hover:border-white pb-0.5 cursor-pointer transition-colors hud-text-shadow"
-                  >
-                    Volver
-                  </button>
                 </div>
               </div>
 

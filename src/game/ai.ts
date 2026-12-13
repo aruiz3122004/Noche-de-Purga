@@ -1451,8 +1451,12 @@ export function updateKillers(ctx: KillerUpdateContext): void {
     // 3. Tactical State Machine (includes Cultist Spellcasting in Selva!)
     const distToPlayer = k.floor === player.floor ? dist(k.x, k.y, player.x, player.y) : Infinity;
     const attackRange = k.archetype === 'carnicero' ? 58 : k.archetype === 'vigia' ? 64 : 50;
-    const effectiveChaseSpeed = k.chaseSpeed * speedMult * (1 + k.memory.aggressionBoost);
-    const effectivePatrolSpeed = k.baseSpeed * speedMult;
+    // Realistic human foot-speed cap so enemies on foot can NEVER match a driving car (520 px/s)
+    const effectiveChaseSpeed = Math.min(
+      265,
+      k.chaseSpeed * speedMult * (1 + k.memory.aggressionBoost)
+    );
+    const effectivePatrolSpeed = Math.min(180, k.baseSpeed * speedMult);
 
     // 2.5 Active Enemy Pursuit & Combat against LOYAL Survivor Companions (e.g. Mateo when !willBetray)
     // Secret traitors (willBetray === true) are NEVER seen, chased, or attacked — giving the player their tell!

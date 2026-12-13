@@ -387,6 +387,42 @@ export function hasLineOfSight(
 }
 
 /**
+ * Checks whether a physical melee swing from (ax, ay) to (bx, by) is completely
+ * unobstructed by ANY solid wall or barricaded doorway on `floor`.
+ * Unlike vision LoS, this blocks through ALL physical walls (even transparent/low ones).
+ */
+export function hasUnobstructedMeleePath(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  walls: Wall[],
+  doorways: Doorway[],
+  floor: FloorLevel = 0
+): boolean {
+  const minX = Math.min(ax, bx);
+  const maxX = Math.max(ax, bx);
+  const minY = Math.min(ay, by);
+  const maxY = Math.max(ay, by);
+
+  for (let i = 0; i < walls.length; i++) {
+    const w = walls[i];
+    if (w.floor !== floor) continue;
+    if (w.x > maxX || w.x + w.w < minX || w.y > maxY || w.y + w.h < minY) continue;
+    if (segmentIntersectsRect(ax, ay, bx, by, w) !== null) return false;
+  }
+
+  for (let i = 0; i < doorways.length; i++) {
+    const d = doorways[i];
+    if (d.floor !== floor || d.barricadeHp <= 0) continue;
+    if (d.x > maxX || d.x + d.w < minX || d.y > maxY || d.y + d.h < minY) continue;
+    if (segmentIntersectsRect(ax, ay, bx, by, d) !== null) return false;
+  }
+
+  return true;
+}
+
+/**
  * Casts a light or bullet ray from (ox, oy) at angle up to maxDist against walls/barricades on `floor`.
  */
 export function castLightRay(

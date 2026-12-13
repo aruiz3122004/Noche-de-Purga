@@ -1601,9 +1601,9 @@ test('La Factoría bidirectional vent combat isolation: player in duct CANNOT de
   assert.equal(canPlayerDamageKiller(player, ductPursuer, fac), false);
   assert.equal(canPlayerDamageKiller(player, ductPursuer, fac, false), false);
 
-  // Both inside duct -> combat IS allowed!
+  // Player inside duct CANNOT attack or damage any enemy — must exit duct first!
   player.inVent = true;
-  assert.equal(canPlayerDamageKiller(player, ductPursuer, fac), true);
+  assert.equal(canPlayerDamageKiller(player, ductPursuer, fac), false);
   assert.equal(canKillerHitPlayer(ductPursuer, player, fac), true);
 
   // Super-boss (Camioneta) and betrayed companion outside duct CANNOT damage player inside Factoría vent!
