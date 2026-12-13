@@ -1,0 +1,6 @@
+{
+  "name": "Noche de Purga",
+  "description": "Juego 2D de supervivencia y terror en un vecindario caótico durante la purga, con físicas realistas, sigilo, barricadas, cámaras CCTV, cortes de energía, ciclos de día y noche, controles táctiles y asesinos enmascarados con IA persistente.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,68 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-display: 'Cinzel', Georgia, serif;
+    --font-hud: 'Barlow Condensed', system-ui, sans-serif;
+    --font-mono: 'JetBrains Mono', monospace;
+    --purge-bg: #07080a;
+    --purge-text: #f7f5f0;
+    --purge-muted: #b5b0a6;
+    --purge-crimson: #dc2626;
+  }
+
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background-color: var(--purge-bg);
+    color: var(--purge-text);
+    font-family: var(--font-hud);
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-hud {
+  font-family: var(--font-hud);
+}
+
+.font-mono-tabular {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Crisp unboxed AAA video-game HUD lettering directly over dark atmospheric canvas */
+.hud-text-shadow {
+  text-shadow:
+    0 2px 10px rgba(0, 0, 0, 0.96),
+    0 1px 3px rgba(0, 0, 0, 1),
+    0 0 18px rgba(0, 0, 0, 0.75);
+}
+
+.hud-title-shadow {
+  text-shadow:
+    0 4px 20px rgba(0, 0, 0, 0.98),
+    0 1px 4px rgba(0, 0, 0, 1);
+}
+
+.hud-stroke {
+  paint-order: stroke fill;
+  -webkit-text-stroke: 2px rgba(5, 6, 8, 0.85);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
