@@ -296,8 +296,11 @@ export class PurgeGameEngine {
   private gamepadSprintHeld = false;
   private gamepadInteractHeld = false;
 
-  // Cached interactive prompt
+  // Cached interactive prompt & mobile/perf caches
   private activePrompt: InteractPrompt | null = null;
+  private isMobileDevice = false;
+  private cachedCompassClue: ReturnType<typeof computeActiveObjectiveHint> | null = null;
+  private lastCompassUpdate = -1;
 
   constructor(container: HTMLElement, callbacks: EngineCallbacks) {
     this.container = container;
@@ -309,7 +312,9 @@ export class PurgeGameEngine {
     this.canvas.tabIndex = 0;
     this.container.appendChild(this.canvas);
 
-    const ctx = this.canvas.getContext('2d', { alpha: false });
+    const ctx =
+      this.canvas.getContext('2d', { alpha: false, desynchronized: true } as CanvasRenderingContext2DSettings) ??
+      this.canvas.getContext('2d', { alpha: false });
     if (!ctx) throw new Error('Could not initialize 2D canvas context');
     this.ctx = ctx;
 
@@ -839,6 +844,7 @@ export class PurgeGameEngine {
       loot: { ...DEFAULT_GLOBAL_CONFIG.loot, ...config.loot },
       skinId: config.skinId,
       showIntroCinematic: config.showIntroCinematic !== false,
+      sensitivity: clamp(config.sensitivity ?? 1, 0.4, 2.2),
     };
     if (this.mode === 'title') {
       this.initWorld(this.map.seed);
@@ -910,6 +916,10 @@ export class PurgeGameEngine {
     this.setMode('title');
     this.audio.setAmbientActive(false, 0);
     this.pushHudSnapshot(true);
+  }
+
+  public unlockAudio(): void {
+    this.audio.unlock();
   }
 
   public toggleMute(): void {
@@ -1808,13 +1818,17 @@ export class PurgeGameEngine {
     this.viewW = Math.max(320, Math.floor(rect.width));
     this.viewH = Math.max(240, Math.floor(rect.height));
     const isAutomated = typeof navigator !== 'undefined' && navigator.webdriver === true;
-    this.dpr = isAutomated ? 1 : Math.min(window.devicePixelRatio || 1, 2);
+    const coarse =
+      (typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches) ||
+      (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0);
+    this.isMobileDevice = coarse && Math.min(window.innerWidth, window.innerHeight) <= 900;
+    this.dpr = isAutomated ? 1 : this.isMobileDevice ? 0.85 : Math.min(window.devicePixelRatio || 1, 1.5);
 
     this.canvas.width = Math.floor(this.viewW * this.dpr);
     this.canvas.height = Math.floor(this.viewH * this.dpr);
     this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
 
-    const lightScale = 0.42;
+    const lightScale = this.isMobileDevice ? 0.25 : 0.42;
     this.lightCanvas.width = Math.max(200, Math.floor(this.viewW * lightScale));
     this.lightCanvas.height = Math.max(150, Math.floor(this.viewH * lightScale));
     this.rebuildVignetteCanvas();
@@ -2093,38 +2107,27 @@ export class PurgeGameEngine {
 
   private startLoop(): void {
     let lastTs = performance.now();
-    let slowFrames = 0;
     const isAutomated = typeof navigator !== 'undefined' && navigator.webdriver === true;
-    const scheduleNext = (delayMs: number) => {
-      if (delayMs > 0) {
+
+    const tick = (now: number) => {
+      const rawDt = (now - lastTs) / 1000;
+      lastTs = now;
+
+      if (!document.hidden) {
+        const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
+        this.update(dt);
+        this.render();
+        this.justPressed.clear();
+      }
+
+      if (isAutomated) {
         this.timeoutId = window.setTimeout(() => {
           this.timeoutId = null;
           this.rafId = requestAnimationFrame(tick);
-        }, delayMs);
+        }, 40);
       } else {
         this.rafId = requestAnimationFrame(tick);
       }
-    };
-
-    const tick = (now: number) => {
-      const frameStart = performance.now();
-      const rawDt = (now - lastTs) / 1000;
-      lastTs = now;
-      const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
-
-      this.update(dt);
-      this.render();
-      this.justPressed.clear();
-
-      const elapsed = performance.now() - frameStart;
-      if (elapsed > 14 || rawDt > 0.032) {
-        slowFrames = Math.min(20, slowFrames + 2);
-      } else {
-        slowFrames = Math.max(0, slowFrames - 1);
-      }
-
-      const yieldMs = isAutomated || slowFrames >= 2 ? 40 : 0;
-      scheduleNext(yieldMs);
     };
     this.rafId = requestAnimationFrame(tick);
   }
@@ -2206,6 +2209,8 @@ export class PurgeGameEngine {
       this.camX = this.map.width * 0.48 + Math.cos(this.titleTourAngle) * 720;
       this.camY = this.map.height * 0.52 + Math.sin(this.titleTourAngle * 0.8) * 520;
       this.updateParticles(dt);
+      this.audio.setAmbientActive(true, 0.12);
+      this.audio.tickSoundtrack(dt, 0.12);
       return;
     }
 
@@ -2982,7 +2987,9 @@ export class PurgeGameEngine {
     }
     const proximity01 = clamp(1 - (nearest - 90) / 420, 0, 1);
     this.audio.tickHeartbeat(dt, proximity01);
-    this.audio.setAmbientActive(true, proximity01 * 0.85 + 0.15);
+    const soundtrackTension = proximity01 * 0.85 + 0.15;
+    this.audio.setAmbientActive(true, soundtrackTension);
+    this.audio.tickSoundtrack(dt, soundtrackTension);
 
     if (this.realTime - this.lastHudPush >= 0.2) {
       this.pushHudSnapshot(false);
@@ -3028,11 +3035,13 @@ export class PurgeGameEngine {
       if (this.isActionHeld('moveLeft') || (!this.isArrowReservedByCustomBind('ArrowLeft') && this.keysHeld.has('ArrowLeft'))) ix -= 1;
       if (this.isActionHeld('moveRight') || (!this.isArrowReservedByCustomBind('ArrowRight') && this.keysHeld.has('ArrowRight'))) ix += 1;
       if (Math.hypot(this.touchMoveVec.x, this.touchMoveVec.y) > 0.08) {
-        ix = this.touchMoveVec.x;
-        iy = this.touchMoveVec.y;
+        const sens = this.globalConfig.sensitivity ?? 1;
+        ix = clamp(this.touchMoveVec.x * sens, -1, 1);
+        iy = clamp(this.touchMoveVec.y * sens, -1, 1);
       } else if (Math.hypot(this.gamepadMoveVec.x, this.gamepadMoveVec.y) > 0.08) {
-        ix = this.gamepadMoveVec.x;
-        iy = this.gamepadMoveVec.y;
+        const sens = this.globalConfig.sensitivity ?? 1;
+        ix = clamp(this.gamepadMoveVec.x * sens, -1, 1);
+        iy = clamp(this.gamepadMoveVec.y * sens, -1, 1);
       }
     }
 
@@ -3186,17 +3195,18 @@ export class PurgeGameEngine {
     p.y += p.vy * dt;
 
     if (!this.cctvOpen) {
+      const turnSens = this.globalConfig.sensitivity ?? 1;
       if (this.gamepadAimAngle !== null) {
         this.pointerActive = false;
-        p.facing = lerpAngle(p.facing, this.gamepadAimAngle, Math.min(1, 22 * dt));
+        p.facing = lerpAngle(p.facing, this.gamepadAimAngle, Math.min(1, 22 * turnSens * dt));
       } else if (this.pointerActive) {
         const worldMouseX = this.camX - this.viewW * 0.5 + this.mouseClientX;
         const worldMouseY = this.camY - this.viewH * 0.5 + this.mouseClientY;
         const targetAngle = Math.atan2(worldMouseY - p.y, worldMouseX - p.x);
-        p.facing = lerpAngle(p.facing, targetAngle, Math.min(1, 22 * dt));
+        p.facing = lerpAngle(p.facing, targetAngle, Math.min(1, 22 * turnSens * dt));
       } else if (inputLen > 0.12) {
         const targetAngle = Math.atan2(iy, ix);
-        p.facing = lerpAngle(p.facing, targetAngle, Math.min(1, 16 * dt));
+        p.facing = lerpAngle(p.facing, targetAngle, Math.min(1, 16 * turnSens * dt));
       }
     }
 
@@ -4759,7 +4769,8 @@ export class PurgeGameEngine {
   }
 
   private pushHudSnapshot(force: boolean): void {
-    if (!force && this.realTime - this.lastHudPush < 0.2) return;
+    const minInterval = this.isMobileDevice ? 0.32 : 0.2;
+    if (!force && this.realTime - this.lastHudPush < minInterval) return;
     this.lastHudPush = this.realTime;
 
     const cycle = computeCycleState(this.survivedSeconds);
@@ -6435,10 +6446,7 @@ export class PurgeGameEngine {
       ctx.stroke();
     }
 
-    // Clean shadowed white label (no background pill)
-    ctx.shadowColor = 'rgba(0,0,0,0.92)';
-    ctx.shadowBlur = 8;
-    ctx.fillStyle = '#ffffff';
+    // Clean shadowed white label (no background pill, no slow shadowBlur)
     ctx.font = '700 13px "Barlow Condensed", sans-serif';
     ctx.textAlign = 'center';
     const sub =
@@ -6447,7 +6455,11 @@ export class PurgeGameEngine {
           ? 'DESBLOQUEADA'
           : 'BLOQUEADA'
         : `${installed}/${total}`;
-    ctx.fillText(`${er.name.toUpperCase()} · ${sub}`, 0, -er.radius - 12);
+    const escapeText = `${er.name.toUpperCase()} · ${sub}`;
+    ctx.fillStyle = 'rgba(0,0,0,0.92)';
+    ctx.fillText(escapeText, 1, -er.radius - 11);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(escapeText, 0, -er.radius - 12);
     ctx.restore();
   }
 
@@ -6510,12 +6522,13 @@ export class PurgeGameEngine {
       ctx.stroke();
     }
 
-    ctx.shadowColor = 'rgba(0,0,0,0.95)';
-    ctx.shadowBlur = 10;
-    ctx.fillStyle = '#fef08a';
     ctx.font = '700 13px "Cinzel", Georgia, serif';
     ctx.textAlign = 'center';
-    ctx.fillText(`★ ${se.name.toUpperCase()}`, 0, -se.radius - 12);
+    const secretText = `★ ${se.name.toUpperCase()}`;
+    ctx.fillStyle = 'rgba(0,0,0,0.95)';
+    ctx.fillText(secretText, 1, -se.radius - 11);
+    ctx.fillStyle = '#fef08a';
+    ctx.fillText(secretText, 0, -se.radius - 12);
     ctx.restore();
   }
 
@@ -6553,11 +6566,11 @@ export class PurgeGameEngine {
     ctx.arc(0, 0, 4.5 + pulse * 1.5, 0, Math.PI * 2);
     ctx.fill();
 
-    ctx.shadowColor = 'rgba(0,0,0,0.92)';
-    ctx.shadowBlur = 7;
-    ctx.fillStyle = '#fef3c7';
     ctx.font = '700 11px "Barlow Condensed", sans-serif';
     ctx.textAlign = 'center';
+    ctx.fillStyle = 'rgba(0,0,0,0.92)';
+    ctx.fillText('SUMINISTRO', 1, -25);
+    ctx.fillStyle = '#fef3c7';
     ctx.fillText('SUMINISTRO', 0, -26);
     ctx.restore();
   }
@@ -6666,12 +6679,13 @@ export class PurgeGameEngine {
       ctx.arc(0, 0, 2.2, 0, Math.PI * 2);
       ctx.fill();
 
-      ctx.shadowColor = 'rgba(0,0,0,0.92)';
-      ctx.shadowBlur = 6;
-      ctx.fillStyle = '#ffffff';
       ctx.font = '700 10px "Barlow Condensed", sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText((pk.label ?? 'PIEZA').toUpperCase(), 0, -24);
+      const partLabel = (pk.label ?? 'PIEZA').toUpperCase();
+      ctx.fillStyle = 'rgba(0,0,0,0.92)';
+      ctx.fillText(partLabel, 1, -23);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(partLabel, 0, -24);
       ctx.restore();
       return;
     }
@@ -7970,11 +7984,45 @@ export class PurgeGameEngine {
       }
 
       if (this.player.flashlightOn && this.player.battery > 0.2 && !this.player.hidingSpotId) {
-        const rays = 26;
+        const rays = this.isMobileDevice ? 18 : 26;
         const halfCone = 0.44;
         const maxDist = this.player.battery < 15 ? 260 : 420;
         const px = (this.player.x - camLeft) * scaleX;
         const py = (this.player.y - camTop) * scaleY;
+
+        // Spatial pre-filter: scan walls & barricaded doorways ONCE instead of per ray
+        const rMinX = this.player.x - maxDist;
+        const rMaxX = this.player.x + maxDist;
+        const rMinY = this.player.y - maxDist;
+        const rMaxY = this.player.y + maxDist;
+        const localWalls = [];
+        for (let wi = 0; wi < this.map.walls.length; wi++) {
+          const wObj = this.map.walls[wi];
+          if (
+            wObj.floor === activeFloor &&
+            wObj.blocksLight &&
+            wObj.x <= rMaxX &&
+            wObj.x + wObj.w >= rMinX &&
+            wObj.y <= rMaxY &&
+            wObj.y + wObj.h >= rMinY
+          ) {
+            localWalls.push(wObj);
+          }
+        }
+        const localDoorways = [];
+        for (let di = 0; di < this.map.doorways.length; di++) {
+          const dObj = this.map.doorways[di];
+          if (
+            dObj.floor === activeFloor &&
+            dObj.barricadeHp > 0 &&
+            dObj.x <= rMaxX &&
+            dObj.x + dObj.w >= rMinX &&
+            dObj.y <= rMaxY &&
+            dObj.y + dObj.h >= rMinY
+          ) {
+            localDoorways.push(dObj);
+          }
+        }
 
         lctx.beginPath();
         lctx.moveTo(px, py);
@@ -7985,8 +8033,8 @@ export class PurgeGameEngine {
             this.player.y,
             ang,
             maxDist,
-            this.map.walls,
-            this.map.doorways,
+            localWalls,
+            localDoorways,
             activeFloor
           );
           lctx.lineTo((hit.x - camLeft) * scaleX, (hit.y - camTop) * scaleY);
@@ -8097,7 +8145,7 @@ export class PurgeGameEngine {
     ctx.strokeStyle = 'rgba(180,204,232,0.12)';
     ctx.lineWidth = 1;
     ctx.beginPath();
-    const count = 52;
+    const count = this.isMobileDevice ? 22 : 52;
     const t = this.realTime;
     for (let i = 0; i < count; i++) {
       const rx = ((i * 197 + t * 185) % (w + 80)) - 40;
@@ -8106,6 +8154,8 @@ export class PurgeGameEngine {
       ctx.lineTo(rx - 5, ry + 16);
     }
     ctx.stroke();
+
+    if (this.isMobileDevice) return;
 
     // Subtle puddle splash rings
     ctx.strokeStyle = 'rgba(190,215,240,0.1)';
@@ -8244,22 +8294,24 @@ export class PurgeGameEngine {
     ctx.textAlign = 'center';
     ctx.fillText(keyLabel, startX + keyW * 0.5, sy + 1.5);
 
-    // Pure white shadowed video-game typography (no pill, no box!)
-    ctx.shadowColor = 'rgba(0,0,0,0.95)';
-    ctx.shadowBlur = 8;
+    // Pure white shadowed video-game typography (no pill, no box, no slow shadowBlur!)
     ctx.textAlign = 'left';
-    ctx.fillStyle = '#ffffff';
     ctx.font = '700 14px "Barlow Condensed", sans-serif';
-    ctx.fillText(pr.label.toUpperCase(), startX + keyW + 10, sy + 3);
+    const promptText = pr.label.toUpperCase();
+    ctx.fillStyle = 'rgba(0,0,0,0.95)';
+    ctx.fillText(promptText, startX + keyW + 11, sy + 4);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(promptText, startX + keyW + 10, sy + 3);
 
     if (pr.sublabel) {
-      ctx.fillStyle = 'rgba(255,255,255,0.65)';
       ctx.font = '500 10px "JetBrains Mono", monospace';
+      ctx.fillStyle = 'rgba(0,0,0,0.9)';
+      ctx.fillText(pr.sublabel, startX + keyW + 11, sy + 17);
+      ctx.fillStyle = 'rgba(255,255,255,0.65)';
       ctx.fillText(pr.sublabel, startX + keyW + 10, sy + 16);
     }
 
     if (pr.progress !== undefined && pr.progress > 0) {
-      ctx.shadowBlur = 0;
       ctx.fillStyle = 'rgba(255,255,255,0.18)';
       ctx.fillRect(startX, sy + 21, totalW, 2.5);
       ctx.fillStyle = '#ffffff';
@@ -8274,8 +8326,12 @@ export class PurgeGameEngine {
     camTop: number,
     sectorPower: Record<SectorId, boolean>
   ): void {
-    const missions = this.buildMissions();
-    const clue = computeActiveObjectiveHint(missions, this.player, sectorPower, this.map);
+    if (!this.cachedCompassClue || this.realTime - this.lastCompassUpdate >= 0.25) {
+      const missions = this.buildMissions();
+      this.cachedCompassClue = computeActiveObjectiveHint(missions, this.player, sectorPower, this.map);
+      this.lastCompassUpdate = this.realTime;
+    }
+    const clue = this.cachedCompassClue;
     const dx = clue.targetX - this.player.x;
     const dy = clue.targetY - this.player.y;
     const worldDist = Math.hypot(dx, dy);
@@ -8305,13 +8361,15 @@ export class PurgeGameEngine {
     const lx = px + Math.cos(ang) * (orbit + 20);
     const ly = py + Math.sin(ang) * (orbit + 20);
     ctx.save();
-    ctx.shadowColor = 'rgba(0,0,0,0.95)';
-    ctx.shadowBlur = 6;
     ctx.font = '600 10px "JetBrains Mono", monospace';
     ctx.textAlign = 'center';
     const floorTag = clue.floor !== this.player.floor ? ` ${clue.floor === 1 ? 'P2' : 'PB'}` : '';
+    const distMeters = Math.max(1, Math.round(worldDist / 16));
+    const compassLabel = `${distMeters}m${floorTag}`;
+    ctx.fillStyle = 'rgba(0,0,0,0.95)';
+    ctx.fillText(compassLabel, lx + 1, ly + 4);
     ctx.fillStyle = 'rgba(255,255,255,0.86)';
-    ctx.fillText(`${clue.distMeters}m${floorTag}`, lx, ly + 3);
+    ctx.fillText(compassLabel, lx, ly + 3);
     ctx.restore();
   }
 }

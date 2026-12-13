@@ -33,7 +33,14 @@ export default defineConfig(() => {
         '@': path.resolve(__dirname, '.'),
       },
     },
+    css: {
+      postcss: {
+        plugins: [],
+      },
+    },
     server: {
+      // Allow Cloudflare Tunnel (*.trycloudflare.com) and external hosts
+      allowedHosts: true as const,
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modify—file watching is disabled to prevent flickering during agent edits.
       hmr: process.env.DISABLE_HMR !== 'true',

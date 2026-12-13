@@ -10,6 +10,7 @@ import {
   RefreshCw,
   RotateCw,
   Sparkles,
+  X,
 } from 'lucide-react';
 import { KeyBindings } from '../game/config';
 import { HudSnapshot, WeaponKind } from '../game/types';
@@ -95,27 +96,106 @@ export const GameHud: React.FC<GameHudProps> = ({
   onTouchSprint,
 }) => {
   const { isTouchLayout, isCompactLandscape } = useViewportLayout();
-  const [knobOffset, setKnobOffset] = useState({ x: 0, y: 0 });
   const [sprintActive, setSprintActive] = useState(false);
   const stickBaseRef = useRef<HTMLDivElement | null>(null);
+  const stickKnobRef = useRef<HTMLDivElement | null>(null);
   const activePointerId = useRef<number | null>(null);
+  const sprintPointerId = useRef<number | null>(null);
+  const lastTouchActionTs = useRef<Record<string, number>>({});
+
+  const setKnobVisual = (x: number, y: number) => {
+    if (stickKnobRef.current) {
+      stickKnobRef.current.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+    }
+  };
+
+  /**
+   * True multi-touch handler for mobile buttons: triggers immediately on `pointerdown`
+   * so players can move with the joystick (finger 1), sprint (finger 2), and attack /
+   * toggle flashlight / interact (finger 3) simultaneously without mobile browsers
+   * suppressing synthetic `click` events.
+   */
+  const bindMultiTouch = (id: string, action: () => void) => ({
+    onPointerDown: (e: React.PointerEvent<HTMLButtonElement>) => {
+      e.preventDefault();
+      e.stopPropagation();
+      e.currentTarget.blur();
+      lastTouchActionTs.current[id] = performance.now();
+      action();
+    },
+    onClick: (e: React.MouseEvent<HTMLButtonElement>) => {
+      e.stopPropagation();
+      e.currentTarget.blur();
+      const last = lastTouchActionTs.current[id] ?? 0;
+      if (performance.now() - last < 450) return;
+      action();
+    },
+  });
 
   const handleStickDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    e.currentTarget.setPointerCapture(e.pointerId);
+    e.preventDefault();
+    e.stopPropagation();
+    if (activePointerId.current !== null) return;
     activePointerId.current = e.pointerId;
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore if pointer capture is unavailable
+    }
     updateStickFromEvent(e);
   };
 
   const handleStickMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (activePointerId.current !== e.pointerId) return;
+    e.preventDefault();
+    e.stopPropagation();
     updateStickFromEvent(e);
   };
 
   const handleStickUp = (e: React.PointerEvent<HTMLDivElement>) => {
     if (activePointerId.current !== e.pointerId) return;
+    e.preventDefault();
+    e.stopPropagation();
     activePointerId.current = null;
-    setKnobOffset({ x: 0, y: 0 });
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // Ignore
+    }
+    setKnobVisual(0, 0);
     onTouchMove(0, 0);
+  };
+
+  const handleSprintDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (sprintPointerId.current !== null) return;
+    sprintPointerId.current = e.pointerId;
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore
+    }
+    setSprintActive(true);
+    onTouchSprint(true);
+  };
+
+  const handleSprintUp = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (sprintPointerId.current !== e.pointerId) return;
+    e.preventDefault();
+    e.stopPropagation();
+    sprintPointerId.current = null;
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // Ignore
+    }
+    setSprintActive(false);
+    onTouchSprint(false);
   };
 
   const updateStickFromEvent = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -131,7 +211,7 @@ export const GameHud: React.FC<GameHudProps> = ({
     const clampedMag = Math.min(mag, maxR);
     const nx = mag > 1 ? (dx / mag) * (clampedMag / maxR) : 0;
     const ny = mag > 1 ? (dy / mag) * (clampedMag / maxR) : 0;
-    setKnobOffset({ x: nx * maxR, y: ny * maxR });
+    setKnobVisual(nx * maxR, ny * maxR);
     onTouchMove(nx, ny);
   };
 
@@ -233,14 +313,16 @@ export const GameHud: React.FC<GameHudProps> = ({
       ? `Bote del Río · ${hud.escapePartsCollected}/${hud.escapePartsTotal} piezas`
       : `Auto de Escape · ${hud.escapePartsCollected}/${hud.escapePartsTotal} piezas`;
 
-  // Circular translucent grey mobile action button base (mobile-game ergonomic thumb pad)
+  // Circular translucent grey mobile action button base (mobile-game ergonomic thumb pad, no backdrop-blur for 60fps mobile)
   const circleBtnBase =
-    'rounded-full bg-zinc-700/75 hover:bg-zinc-600/80 active:scale-95 border border-white/25 text-zinc-100 shadow-[0_6px_18px_rgba(0,0,0,0.68)] backdrop-blur-[2px] flex items-center justify-center touch-none cursor-pointer transition-transform outline-none';
+    'rounded-full bg-zinc-800/80 hover:bg-zinc-700/85 active:scale-95 border border-white/25 text-zinc-100 shadow-[0_4px_12px_rgba(0,0,0,0.65)] flex items-center justify-center touch-none cursor-pointer transition-transform outline-none';
 
   return (
     <div
       className={`fixed inset-0 z-10 pointer-events-none select-none flex flex-col justify-between ${
-        isCompactLandscape ? 'px-3 py-2' : 'p-3 sm:p-5'
+        isCompactLandscape
+          ? 'py-2 pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))]'
+          : 'p-3 sm:p-5'
       }`}
     >
       {/* DIRECTIONAL ENEMY PROXIMITY CHEVRONS */}
@@ -789,6 +871,26 @@ export const GameHud: React.FC<GameHudProps> = ({
         </div>
       </div>
 
+      {/* PROMINENT TOP-CENTER CCTV EXIT BUTTON (highly visible, separated from pan arrows) */}
+      {hud.cctvOpen && (
+        <div className="fixed top-3 left-1/2 -translate-x-1/2 z-20 pointer-events-auto">
+          <button
+            type="button"
+            tabIndex={-1}
+            data-testid="cctv-exit-btn"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onToggleCctv();
+            }}
+            className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-[#991b1b]/90 hover:bg-[#dc2626] border border-white/30 text-white font-hud text-xs sm:text-sm font-bold uppercase tracking-[0.18em] shadow-[0_6px_20px_rgba(0,0,0,0.75)] cursor-pointer transition-colors"
+          >
+            <X className="w-4 h-4" />
+            <span>Salir de Cámaras</span>
+            {!isTouchLayout && <BindingBadge binding={keybinds.cctv} size="xs" active />}
+          </button>
+        </div>
+      )}
+
       {/* BOTTOM REGION: Driving Telemetry, CCTV Viewfinder, Minimap, or Circular Mobile Controls */}
       <div className="flex flex-col gap-2">
         {hud.drivingCar && !hud.cctvOpen && !mapExpanded && (
@@ -901,19 +1003,6 @@ export const GameHud: React.FC<GameHudProps> = ({
                     ▶
                   </button>
                 </div>
-
-                <button
-                  type="button"
-                  tabIndex={-1}
-                  onClick={(e) => {
-                    e.currentTarget.blur();
-                    onToggleCctv();
-                  }}
-                  className="inline-flex items-center gap-1.5 text-xs font-hud font-bold uppercase tracking-[0.14em] text-white hover:opacity-100 cursor-pointer"
-                >
-                  {!isTouchLayout && <BindingBadge binding={keybinds.cctv} size="xs" active />}
-                  <span>Salir</span>
-                </button>
               </div>
             </div>
 
@@ -954,16 +1043,18 @@ export const GameHud: React.FC<GameHudProps> = ({
                   onPointerMove={handleStickMove}
                   onPointerUp={handleStickUp}
                   onPointerCancel={handleStickUp}
+                  onLostPointerCapture={handleStickUp}
                   aria-label="Joystick táctil"
-                  className={`pointer-events-auto relative rounded-full border border-white/30 bg-zinc-800/45 backdrop-blur-[2px] flex items-center justify-center touch-none shadow-[0_8px_24px_rgba(0,0,0,0.65)] ${
+                  className={`pointer-events-auto relative rounded-full border border-white/30 bg-zinc-900/65 flex items-center justify-center touch-none shadow-[0_4px_14px_rgba(0,0,0,0.6)] ${
                     isCompactLandscape ? 'w-[96px] h-[96px]' : 'w-24 h-24'
                   }`}
                 >
                   <div className="w-9 h-9 rounded-full border border-white/15" />
                   <div
-                    className="absolute w-11 h-11 rounded-full bg-zinc-200/85 border-2 border-zinc-900 shadow-lg pointer-events-none"
+                    ref={stickKnobRef}
+                    className="absolute w-11 h-11 rounded-full bg-zinc-200/85 border-2 border-zinc-900 shadow-lg pointer-events-none will-change-transform"
                     style={{
-                      transform: `translate3d(${knobOffset.x}px, ${knobOffset.y}px, 0)`,
+                      transform: 'translate3d(0px, 0px, 0)',
                     }}
                   />
                 </div>
@@ -986,10 +1077,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                       tabIndex={-1}
                       aria-label="Cámaras"
                       data-mobile-btn="cctv"
-                      onClick={(e) => {
-                        e.currentTarget.blur();
-                        onToggleCctv();
-                      }}
+                      {...bindMultiTouch('cctv', onToggleCctv)}
                       className={`${circleBtnBase} w-11 h-11`}
                     >
                       <Camera className="w-5 h-5" />
@@ -1001,10 +1089,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                     tabIndex={-1}
                     aria-label="Inventario"
                     data-mobile-btn="inventory"
-                    onClick={(e) => {
-                      e.currentTarget.blur();
-                      onOpenInventory();
-                    }}
+                    {...bindMultiTouch('inventory', onOpenInventory)}
                     className={`${circleBtnBase} w-11 h-11`}
                   >
                     <Backpack className="w-5 h-5" />
@@ -1016,10 +1101,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                       tabIndex={-1}
                       aria-label="Recargar"
                       data-mobile-btn="reload"
-                      onClick={(e) => {
-                        e.currentTarget.blur();
-                        onReload();
-                      }}
+                      {...bindMultiTouch('reload', onReload)}
                       className={`${circleBtnBase} w-11 h-11 ${
                         needsReloadAlert ? 'ring-2 ring-amber-300 animate-pulse' : ''
                       }`}
@@ -1033,10 +1115,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                     tabIndex={-1}
                     aria-label="Linterna"
                     data-mobile-btn="flashlight"
-                    onClick={(e) => {
-                      e.currentTarget.blur();
-                      onToggleFlashlight();
-                    }}
+                    {...bindMultiTouch('flashlight', onToggleFlashlight)}
                     className={`${circleBtnBase} w-11 h-11 ${
                       hud.flashlightOn ? 'ring-2 ring-white/80 text-white' : 'text-zinc-300/80'
                     }`}
@@ -1049,10 +1128,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                     tabIndex={-1}
                     aria-label="Cambiar arma"
                     data-mobile-btn="cycle-weapon"
-                    onClick={(e) => {
-                      e.currentTarget.blur();
-                      onCycleWeapon();
-                    }}
+                    {...bindMultiTouch('cycle-weapon', onCycleWeapon)}
                     className={`${circleBtnBase} w-12 h-12 relative`}
                   >
                     <RefreshCw className="w-5 h-5" />
@@ -1071,22 +1147,10 @@ export const GameHud: React.FC<GameHudProps> = ({
                     tabIndex={-1}
                     aria-label="Correr"
                     data-mobile-btn="sprint"
-                    onPointerDown={() => {
-                      setSprintActive(true);
-                      onTouchSprint(true);
-                    }}
-                    onPointerUp={() => {
-                      setSprintActive(false);
-                      onTouchSprint(false);
-                    }}
-                    onPointerLeave={() => {
-                      setSprintActive(false);
-                      onTouchSprint(false);
-                    }}
-                    onPointerCancel={() => {
-                      setSprintActive(false);
-                      onTouchSprint(false);
-                    }}
+                    onPointerDown={handleSprintDown}
+                    onPointerUp={handleSprintUp}
+                    onPointerCancel={handleSprintUp}
+                    onLostPointerCapture={handleSprintUp}
                     className={`${circleBtnBase} w-12 h-12 ${
                       sprintActive ? 'bg-zinc-500/90 ring-2 ring-[#dc2626]' : ''
                     }`}
@@ -1099,10 +1163,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                     tabIndex={-1}
                     aria-label="Acción"
                     data-mobile-btn="interact"
-                    onClick={(e) => {
-                      e.currentTarget.blur();
-                      onInteract();
-                    }}
+                    {...bindMultiTouch('interact', onInteract)}
                     className={`${circleBtnBase} w-14 h-14 ${
                       hud.prompt ? 'ring-2 ring-white bg-zinc-600/85' : ''
                     }`}
@@ -1115,10 +1176,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                     tabIndex={-1}
                     aria-label="Atacar"
                     data-mobile-btn="attack"
-                    onClick={(e) => {
-                      e.currentTarget.blur();
-                      onAttack();
-                    }}
+                    {...bindMultiTouch('attack', onAttack)}
                     className={`${circleBtnBase} w-16 h-16 ring-2 ring-[#dc2626]/80 bg-zinc-700/85`}
                   >
                     {hud.equippedWeapon === 'flash' ? (
@@ -1131,17 +1189,19 @@ export const GameHud: React.FC<GameHudProps> = ({
               </div>
             )}
 
-            {/* EXPANDABLE INTERACTIVE TACTICAL MINIMAP */}
-            <InteractiveMinimap
-              minimap={hud.minimap}
-              missions={hud.missions}
-              expanded={mapExpanded}
-              onSetExpanded={onSetMapExpanded}
-              activeKillers={hud.activeKillers}
-              maxKillers={hud.maxKillers}
-              mapLightActive={hud.mapLightTime > 0}
-              mapToggleBinding={keybinds.toggleMap}
-            />
+            {/* EXPANDABLE INTERACTIVE TACTICAL MINIMAP (skip mounting hidden 1000-node SVG on mobile!) */}
+            {(mapExpanded || !isTouchLayout) && (
+              <InteractiveMinimap
+                minimap={hud.minimap}
+                missions={hud.missions}
+                expanded={mapExpanded}
+                onSetExpanded={onSetMapExpanded}
+                activeKillers={hud.activeKillers}
+                maxKillers={hud.maxKillers}
+                mapLightActive={hud.mapLightTime > 0}
+                mapToggleBinding={keybinds.toggleMap}
+              />
+            )}
           </div>
         )}
       </div>

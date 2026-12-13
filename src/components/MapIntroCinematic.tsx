@@ -126,17 +126,17 @@ export const MapIntroCinematic: React.FC<MapIntroCinematicProps> = ({ mapId, onF
   return (
     <div
       data-testid="map-intro-cinematic"
-      className="fixed inset-0 z-50 bg-[#040508] text-white select-none flex flex-col justify-between overflow-hidden"
+      className="fixed inset-0 z-50 h-[100dvh] w-[100dvw] bg-[#040508] text-white select-none flex flex-col justify-between overflow-hidden"
     >
       <SceneBackdrop theme={slide.sceneTheme} accent={slide.accentColor} />
 
       {/* Cinematic Letterbox Top Bar */}
-      <div className="relative z-10 flex items-center justify-between px-5 sm:px-10 py-3 sm:py-5 border-b border-white/10 bg-black/55">
+      <div className="relative z-10 shrink-0 flex items-center justify-between px-5 sm:px-10 py-2.5 sm:py-4 [@media(max-height:520px)]:py-2 border-b border-white/10 bg-black/55">
         <div className="flex flex-col">
           <span className="font-mono-tabular text-[10px] sm:text-xs uppercase tracking-[0.26em] text-white/55">
             {story.subtitle}
           </span>
-          <span className="font-display text-sm sm:text-lg font-bold tracking-[0.2em] uppercase text-white">
+          <span className="font-display text-sm sm:text-lg [@media(max-height:520px)]:text-sm font-bold tracking-[0.2em] uppercase text-white">
             {story.mapTitle}
           </span>
         </div>
@@ -152,34 +152,34 @@ export const MapIntroCinematic: React.FC<MapIntroCinematicProps> = ({ mapId, onF
         </button>
       </div>
 
-      {/* Story Slide Center Stage (compact in mobile landscape so zero overflow!) */}
-      <div className="relative z-10 flex-1 flex flex-col items-center justify-center px-6 sm:px-16 max-w-4xl mx-auto text-center">
+      {/* Story Slide Center Stage (compact in mobile landscape so footer is NEVER clipped!) */}
+      <div className="relative z-10 flex-1 min-h-0 flex flex-col items-center justify-center px-6 sm:px-16 py-2 max-w-4xl mx-auto text-center overflow-y-auto">
         <span
-          className="font-mono-tabular text-[11px] sm:text-xs font-bold uppercase tracking-[0.28em]"
+          className="font-mono-tabular text-[10px] sm:text-xs font-bold uppercase tracking-[0.28em]"
           style={{ color: slide.accentColor }}
         >
           {slide.kicker}
         </span>
 
-        <h1 className="font-display text-2xl sm:text-4xl md:text-5xl font-bold uppercase tracking-[0.14em] text-white hud-title-shadow mt-2 sm:mt-3 leading-tight">
+        <h1 className="font-display text-xl sm:text-4xl md:text-5xl [@media(max-height:520px)]:text-xl font-bold uppercase tracking-[0.14em] text-white hud-title-shadow mt-1.5 sm:mt-3 [@media(max-height:520px)]:mt-1 leading-tight">
           {slide.headline}
         </h1>
 
         <div
-          className="w-20 sm:w-28 h-[2px] my-3 sm:my-5"
+          className="w-16 sm:w-28 h-[2px] my-2 sm:my-4 [@media(max-height:520px)]:my-1.5 shrink-0"
           style={{ backgroundColor: slide.accentColor }}
         />
 
         <p
           data-testid="cinematic-body"
-          className="font-hud text-sm sm:text-lg md:text-xl leading-relaxed text-white/88 max-w-2xl hud-text-shadow"
+          className="font-hud text-sm sm:text-lg md:text-xl [@media(max-height:520px)]:text-[13px] [@media(max-height:520px)]:leading-snug leading-relaxed text-white/88 max-w-2xl hud-text-shadow"
         >
           {slide.body}
         </p>
       </div>
 
       {/* Cinematic Letterbox Footer + Progress Bar + Next/Enter */}
-      <div className="relative z-10 px-5 sm:px-10 py-3 sm:py-5 border-t border-white/10 bg-black/60 flex flex-col gap-2.5">
+      <div className="relative z-10 shrink-0 px-5 sm:px-10 py-2.5 sm:py-4 [@media(max-height:520px)]:py-2 pb-[max(0.65rem,env(safe-area-inset-bottom))] border-t border-white/10 bg-black/75 flex flex-col gap-2">
         {/* Slide progress segments */}
         <div className="grid grid-cols-3 gap-2 max-w-md mx-auto w-full">
           {story.slides.map((_, idx) => {
@@ -199,7 +199,7 @@ export const MapIntroCinematic: React.FC<MapIntroCinematicProps> = ({ mapId, onF
         </div>
 
         <div className="flex items-center justify-between gap-4">
-          <span className="font-mono-tabular text-[10px] sm:text-xs uppercase tracking-[0.16em] text-white/55 truncate">
+          <span className="font-mono-tabular text-[11px] sm:text-xs uppercase tracking-[0.14em] text-white/80 truncate">
             {slideIdx + 1}/{story.slides.length} · {story.objectiveSummary}
           </span>
 
@@ -207,7 +207,7 @@ export const MapIntroCinematic: React.FC<MapIntroCinematicProps> = ({ mapId, onF
             type="button"
             data-testid="next-cinematic-btn"
             onClick={goNext}
-            className="inline-flex items-center gap-1.5 shrink-0 font-display text-xs sm:text-sm font-bold uppercase tracking-[0.2em] text-white border-b-2 border-[#dc2626] hover:border-white pb-1 cursor-pointer transition-colors"
+            className="inline-flex items-center gap-1.5 shrink-0 font-display text-xs sm:text-sm font-bold uppercase tracking-[0.2em] text-white border-b-2 border-[#dc2626] hover:border-white pb-0.5 cursor-pointer transition-colors"
           >
             <span>{isLast ? 'ENTRAR AL MAPA' : 'SIGUIENTE'}</span>
             <ChevronRight className="w-4 h-4" />

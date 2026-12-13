@@ -233,10 +233,12 @@ export function stepPhysicsProps(
   nowSec: number,
   onLoudImpact?: (x: number, y: number, floor: FloorLevel, speed: number) => void
 ): void {
+  let anyMoving = false;
   for (let i = 0; i < props.length; i++) {
     const p = props[i];
     const speedBefore = Math.hypot(p.vx, p.vy);
     if (speedBefore > 0.5 || Math.abs(p.angularVel) > 0.01) {
+      anyMoving = true;
       p.x += p.vx * dt;
       p.y += p.vy * dt;
       p.angle += p.angularVel * dt;
@@ -262,10 +264,14 @@ export function stepPhysicsProps(
     }
   }
 
+  if (!anyMoving) return;
+
   for (let i = 0; i < props.length; i++) {
+    const a = props[i];
+    const aMoving = a.vx !== 0 || a.vy !== 0;
     for (let j = i + 1; j < props.length; j++) {
-      const a = props[i];
       const b = props[j];
+      if (!aMoving && b.vx === 0 && b.vy === 0) continue;
       if (a.floor !== b.floor) continue;
       const dx = b.x - a.x;
       const dy = b.y - a.y;

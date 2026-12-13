@@ -7,6 +7,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { GameHud } from './components/GameHud';
 import { GlobalConfigModal } from './components/GlobalConfigModal';
 import { InventoryWheel } from './components/InventoryWheel';
+import { LandscapeGuard, tryEnterMobileLandscape } from './components/LandscapeGuard';
 import { MapIntroCinematic } from './components/MapIntroCinematic';
 import { PuzzleModal } from './components/PuzzleModal';
 import { StatusModal } from './components/StatusModal';
@@ -187,6 +188,8 @@ const INITIAL_HUD: HudSnapshot = {
 export default function App() {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<PurgeGameEngine | null>(null);
+  const modeRef = useRef<GameModeState>('title');
+  const portraitAutoPausedRef = useRef(false);
 
   const [mode, setMode] = useState<GameModeState>('title');
   const [mapId, setMapId] = useState<MapId>('vecindario');
@@ -220,6 +223,7 @@ export default function App() {
 
     const engine = new PurgeGameEngine(container, {
       onStateChange: (next) => {
+        modeRef.current = next;
         setMode(next);
         if (next !== 'playing') {
           setMapExpanded(false);
@@ -307,7 +311,17 @@ export default function App() {
       engine.startNewGame(424242, false, paramMap, paramComp);
     }
 
+    const unlockOnce = () => {
+      engine.unlockAudio();
+      window.removeEventListener('pointerdown', unlockOnce);
+      window.removeEventListener('keydown', unlockOnce);
+    };
+    window.addEventListener('pointerdown', unlockOnce, { passive: true });
+    window.addEventListener('keydown', unlockOnce, { passive: true });
+
     return () => {
+      window.removeEventListener('pointerdown', unlockOnce);
+      window.removeEventListener('keydown', unlockOnce);
       delete (window as unknown as { __purgeDebug?: unknown }).__purgeDebug;
       engine.destroy();
       engineRef.current = null;
@@ -338,7 +352,24 @@ export default function App() {
     engineRef.current?.useInventorySlot(slot);
   };
 
+  const handlePortraitChange = useCallback((isPortraitBlocked: boolean) => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    if (isPortraitBlocked) {
+      if (modeRef.current === 'playing') {
+        portraitAutoPausedRef.current = true;
+        engine.togglePause();
+      }
+    } else if (portraitAutoPausedRef.current) {
+      portraitAutoPausedRef.current = false;
+      if (modeRef.current === 'paused') {
+        engine.togglePause();
+      }
+    }
+  }, []);
+
   const handleRequestStartMatch = () => {
+    void tryEnterMobileLandscape();
     if (globalConfig.showIntroCinematic) {
       setCinematicMapId(mapId);
     } else {
@@ -352,7 +383,7 @@ export default function App() {
   }, [mapId, companionCount]);
 
   return (
-    <main className="relative w-screen h-screen overflow-hidden bg-[#07080a]">
+    <main className="relative w-screen h-screen w-[100dvw] h-[100dvh] overflow-hidden bg-[#07080a]">
       {/* Isolated Canvas Container: React HUD updates never tear down or reset the 60fps loop */}
       <div ref={mountRef} className="fixed inset-0 w-full h-full" />
 
@@ -429,6 +460,10 @@ export default function App() {
         <StatusModal
           mode={mode}
           stats={runStats}
+          sensitivity={globalConfig.sensitivity}
+          onChangeSensitivity={(sensitivity) =>
+            handleUpdateGlobalConfig({ ...globalConfig, sensitivity })
+          }
           onResume={() => engineRef.current?.togglePause()}
           onRestart={() => engineRef.current?.startNewGame(undefined, true, mapId, companionCount)}
           onTitle={() => engineRef.current?.returnToTitle()}
@@ -444,6 +479,8 @@ export default function App() {
       )}
 
       {wikiOpen && <WikiModal onClose={() => setWikiOpen(false)} />}
+
+      <LandscapeGuard onPortraitChange={handlePortraitChange} />
     </main>
   );
 }

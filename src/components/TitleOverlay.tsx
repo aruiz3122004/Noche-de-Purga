@@ -152,24 +152,43 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
         <>
           <div className="relative z-10 flex-1 flex items-center px-5 sm:px-12 md:px-20 py-4 [@media(max-height:520px)]:py-2.5">
             <div className="pointer-events-auto max-w-[680px] [@media(max-height:520px)]:max-w-full w-full flex flex-col items-start gap-6 [@media(max-height:520px)]:gap-3">
-              <div className="flex items-center justify-between w-full">
+              <div className="flex items-center justify-between gap-4 w-full">
                 <div>
                   <h2 className="font-display text-2xl sm:text-4xl [@media(max-height:520px)]:text-xl font-bold tracking-[0.18em] uppercase text-white hud-title-shadow leading-none">
                     NOCHE DE PURGA
                   </h2>
                   <div className="w-20 h-[1.5px] bg-[#dc2626] mt-2 [@media(max-height:520px)]:mt-1.5" />
                 </div>
+
+                <div className="flex items-center gap-4 sm:gap-6">
+                  <button
+                    type="button"
+                    onClick={onOpenConfig}
+                    className="font-hud text-xs sm:text-sm font-semibold tracking-[0.2em] uppercase text-white/75 hover:text-white border-b border-white/30 hover:border-[#dc2626] pb-0.5 cursor-pointer transition-colors hud-text-shadow"
+                  >
+                    Configuración
+                  </button>
+
+                  <button
+                    type="button"
+                    data-back-btn="true"
+                    onClick={() => setStep('landing')}
+                    className="font-hud text-xs sm:text-sm font-semibold tracking-[0.2em] uppercase text-white/70 hover:text-white border-b border-white/25 hover:border-white pb-0.5 cursor-pointer transition-colors hud-text-shadow"
+                  >
+                    Volver
+                  </button>
+                </div>
               </div>
 
               <div className="w-full grid grid-cols-1 [@media(max-height:520px)]:grid-cols-2 gap-6 [@media(max-height:520px)]:gap-x-8 [@media(max-height:520px)]:gap-y-3">
-                {/* LEFT COLUMN (or top on desktop): MAPA + DIFICULTAD */}
-                <div className="flex flex-col gap-5 [@media(max-height:520px)]:gap-3">
+                {/* LEFT COLUMN (or top on desktop): MAPA (1x1 stacked column) + DIFICULTAD */}
+                <div className="flex flex-col gap-5 [@media(max-height:520px)]:gap-2.5">
                   {/* MAPA */}
                   <div className="flex flex-col gap-2 [@media(max-height:520px)]:gap-1">
                     <span className="font-mono-tabular text-[11px] [@media(max-height:520px)]:text-[10px] uppercase tracking-[0.24em] text-white/50 hud-text-shadow">
                       MAPA
                     </span>
-                    <div className="flex flex-wrap items-start gap-5 sm:gap-8 [@media(max-height:520px)]:gap-4">
+                    <div className="flex flex-col items-start gap-2.5 [@media(max-height:520px)]:gap-1.5">
                       {MAP_OPTIONS.map((opt) => {
                         const active = mapId === opt.id;
                         return (
@@ -178,16 +197,16 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                             type="button"
                             data-map-btn={opt.id}
                             onClick={() => onSelectMap(opt.id)}
-                            className={`text-left pb-1.5 border-b-2 transition-all cursor-pointer hud-text-shadow ${
+                            className={`text-left pb-1 border-b-2 transition-all cursor-pointer hud-text-shadow ${
                               active
                                 ? 'border-[#dc2626] text-white'
                                 : 'border-transparent text-white/45 hover:text-white/85'
                             }`}
                           >
-                            <div className="font-display text-base sm:text-xl [@media(max-height:520px)]:text-sm font-bold tracking-[0.1em] uppercase">
+                            <div className="font-display text-base sm:text-xl [@media(max-height:520px)]:text-sm font-bold tracking-[0.1em] uppercase leading-tight">
                               {opt.name}
                             </div>
-                            <div className="font-hud text-[11px] sm:text-xs [@media(max-height:520px)]:text-[10px] tracking-[0.12em] uppercase text-white/60 mt-0.5">
+                            <div className="font-hud text-[11px] sm:text-xs [@media(max-height:520px)]:text-[10px] tracking-[0.12em] uppercase text-white/60 mt-0.5 leading-tight">
                               {opt.sub}
                             </div>
                           </button>
@@ -284,7 +303,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                   </div>
 
                   {/* ACTIONS */}
-                  <div className="flex flex-wrap items-center gap-6 sm:gap-8 [@media(max-height:520px)]:gap-5 pt-1">
+                  <div className="flex flex-wrap items-center gap-6 pt-1">
                     <button
                       type="button"
                       data-start="true"
@@ -293,23 +312,6 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                     >
                       <span>COMENZAR</span>
                       <span className="block h-[2px] w-full mt-1 bg-[#dc2626] group-hover:bg-white transition-colors shadow-[0_0_14px_rgba(220,38,38,0.85)]" />
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={onOpenConfig}
-                      className="font-hud text-xs sm:text-sm tracking-[0.2em] uppercase text-white/65 hover:text-white cursor-pointer transition-colors hud-text-shadow"
-                    >
-                      Configuración
-                    </button>
-
-                    <button
-                      type="button"
-                      data-back-btn="true"
-                      onClick={() => setStep('landing')}
-                      className="font-hud text-xs sm:text-sm tracking-[0.2em] uppercase text-white/50 hover:text-white cursor-pointer transition-colors hud-text-shadow"
-                    >
-                      Volver
                     </button>
                   </div>
                 </div>

@@ -96,6 +96,7 @@ export interface GlobalGameConfig {
   loot: LootEditorConfig;
   skinId: PlayerSkinId;
   showIntroCinematic: boolean;
+  sensitivity: number;
 }
 
 export const GLOBAL_CONFIG_STORAGE_KEY = 'noche_de_purga_global_config_v1';
@@ -305,6 +306,7 @@ export const DEFAULT_GLOBAL_CONFIG: GlobalGameConfig = {
   loot: { ...DEFAULT_LOOT_CONFIG },
   skinId: 'survivor',
   showIntroCinematic: true,
+  sensitivity: 1.0,
 };
 
 export function getPlayerSkin(skinId: PlayerSkinId | string | undefined): PlayerSkinDef {
@@ -478,6 +480,7 @@ export function normalizeGlobalConfig(raw: unknown): GlobalGameConfig {
   const baseLoot: LootEditorConfig = { ...DEFAULT_LOOT_CONFIG };
   let skinId: PlayerSkinId = DEFAULT_GLOBAL_CONFIG.skinId;
   let showIntroCinematic = DEFAULT_GLOBAL_CONFIG.showIntroCinematic;
+  let sensitivity = DEFAULT_GLOBAL_CONFIG.sensitivity;
 
   if (raw && typeof raw === 'object') {
     const obj = raw as Record<string, unknown>;
@@ -504,6 +507,9 @@ export function normalizeGlobalConfig(raw: unknown): GlobalGameConfig {
     if (typeof obj.showIntroCinematic === 'boolean') {
       showIntroCinematic = obj.showIntroCinematic;
     }
+    if (typeof obj.sensitivity === 'number' && Number.isFinite(obj.sensitivity)) {
+      sensitivity = Math.max(0.4, Math.min(2.2, obj.sensitivity));
+    }
   }
 
   return {
@@ -511,6 +517,7 @@ export function normalizeGlobalConfig(raw: unknown): GlobalGameConfig {
     loot: baseLoot,
     skinId,
     showIntroCinematic,
+    sensitivity,
   };
 }
 
@@ -521,6 +528,7 @@ export function loadGlobalConfig(): GlobalGameConfig {
       loot: { ...DEFAULT_LOOT_CONFIG },
       skinId: DEFAULT_GLOBAL_CONFIG.skinId,
       showIntroCinematic: DEFAULT_GLOBAL_CONFIG.showIntroCinematic,
+      sensitivity: DEFAULT_GLOBAL_CONFIG.sensitivity,
     };
   }
   try {

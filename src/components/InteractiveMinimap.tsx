@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { X } from 'lucide-react';
 import factoriaMapImg from '../assets/images/map_factoria_tactical_1796677996915.jpg';
 import selvaMapImg from '../assets/images/map_selva_tactical_1796677997655.jpg';
 import vecindarioMapImg from '../assets/images/map_vecindario_tactical_1796677997587.jpg';
@@ -1134,10 +1135,11 @@ export const InteractiveMinimap: React.FC<InteractiveMinimapProps> = ({
 
               <button
                 type="button"
+                aria-label="Cerrar mapa"
                 onClick={() => onSetExpanded(false)}
-                className="inline-flex items-center gap-2 text-xs font-hud uppercase tracking-[0.16em] text-white/85 hover:text-white cursor-pointer"
+                className="inline-flex items-center gap-1.5 bg-transparent border-0 p-0 text-xs font-hud uppercase tracking-[0.16em] text-white/85 hover:text-white cursor-pointer"
               >
-                <BindingBadge binding={mapToggleBinding} size="xs" />
+                <X className="w-4 h-4" strokeWidth={2.2} />
                 <span>Cerrar</span>
               </button>
             </div>

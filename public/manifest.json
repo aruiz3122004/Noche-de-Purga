@@ -1,0 +1,9 @@
+{
+  "name": "Noche de Purga — Supervivencia 2D",
+  "short_name": "Noche de Purga",
+  "start_url": "/",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#07080a",
+  "theme_color": "#07080a"
+}
