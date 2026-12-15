@@ -9,12 +9,15 @@ import { GlobalConfigModal } from './components/GlobalConfigModal';
 import { InventoryWheel } from './components/InventoryWheel';
 import { LandscapeGuard, tryEnterMobileLandscape } from './components/LandscapeGuard';
 import { MapIntroCinematic } from './components/MapIntroCinematic';
+import { MultiplayerLobbyModal } from './components/MultiplayerLobbyModal';
 import { PuzzleModal } from './components/PuzzleModal';
 import { StatusModal } from './components/StatusModal';
 import { TitleOverlay } from './components/TitleOverlay';
 import { WikiModal } from './components/WikiModal';
 import { GlobalGameConfig, loadGlobalConfig, saveGlobalConfig } from './game/config';
 import { PurgeGameEngine } from './game/engine';
+import { MultiplayerClient } from './multiplayer/client';
+import { RoomStatePayload } from './multiplayer/protocol';
 import {
   ActivePuzzleView,
   DifficultyLevel,
@@ -204,6 +207,80 @@ export default function App() {
   const [configOpen, setConfigOpen] = useState(false);
   const [wikiOpen, setWikiOpen] = useState(false);
   const [cinematicMapId, setCinematicMapId] = useState<MapId | null>(null);
+  const [mpOpen, setMpOpen] = useState(false);
+  const [mpConnected, setMpConnected] = useState(false);
+  const [mpConnecting, setMpConnecting] = useState(false);
+  const [mpError, setMpError] = useState<string | null>(null);
+  const [mpRoom, setMpRoom] = useState<RoomStatePayload | null>(null);
+  const [coopStarted, setCoopStarted] = useState(false);
+  const [deferredInstallPrompt, setDeferredInstallPrompt] = useState<
+    (Event & { prompt: () => Promise<void>; userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }> }) | null
+  >(null);
+  const [isStandalone, setIsStandalone] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return (
+      window.matchMedia?.('(display-mode: standalone)').matches ||
+      window.matchMedia?.('(display-mode: fullscreen)').matches ||
+      Boolean((navigator as Navigator & { standalone?: boolean }).standalone)
+    );
+  });
+  const [coopNotices, setCoopNotices] = useState<{ id: number; text: string }[]>([]);
+  const coopNoticeSeqRef = useRef(0);
+  const pushCoopNotice = useCallback((text: string, durationMs = 4500) => {
+    const id = ++coopNoticeSeqRef.current;
+    setCoopNotices((prev) => [...prev.slice(-3), { id, text }]);
+    window.setTimeout(() => {
+      setCoopNotices((prev) => prev.filter((n) => n.id !== id));
+    }, durationMs);
+  }, []);
+  const [playerName, setPlayerName] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem('noche_de_purga_player_name') || 'Superviviente';
+    } catch {
+      return 'Superviviente';
+    }
+  });
+  const mpClientRef = useRef<MultiplayerClient | null>(null);
+  const mpRoomRef = useRef<RoomStatePayload | null>(null);
+  const playerNameRef = useRef(playerName);
+  playerNameRef.current = playerName;
+  mpRoomRef.current = mpRoom;
+
+  useEffect(() => {
+    const onBeforeInstall = (e: Event) => {
+      e.preventDefault();
+      setDeferredInstallPrompt(
+        e as Event & { prompt: () => Promise<void>; userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }> }
+      );
+    };
+    const onAppInstalled = () => {
+      setIsStandalone(true);
+      setDeferredInstallPrompt(null);
+      pushCoopNotice('Juego instalado en tu dispositivo', 4000);
+    };
+    window.addEventListener('beforeinstallprompt', onBeforeInstall);
+    window.addEventListener('appinstalled', onAppInstalled);
+    return () => {
+      window.removeEventListener('beforeinstallprompt', onBeforeInstall);
+      window.removeEventListener('appinstalled', onAppInstalled);
+    };
+  }, [pushCoopNotice]);
+
+  const handleInstallPwa = useCallback(async () => {
+    if (deferredInstallPrompt) {
+      await deferredInstallPrompt.prompt();
+      const choice = await deferredInstallPrompt.userChoice;
+      if (choice.outcome === 'accepted') {
+        setIsStandalone(true);
+        setDeferredInstallPrompt(null);
+      }
+    } else {
+      pushCoopNotice(
+        'En tu navegador: abre el menú (⋮ o Compartir) y toca "Instalar app" / "Añadir a inicio"',
+        6500
+      );
+    }
+  }, [deferredInstallPrompt, pushCoopNotice]);
 
   const handleUpdateGlobalConfig = useCallback((next: GlobalGameConfig) => {
     setGlobalConfig(next);
@@ -279,6 +356,9 @@ export default function App() {
         }
         setActivePuzzle(puzzle);
       },
+      onCoopWorldEvent: (event) => {
+        mpClientRef.current?.sendWorldEvent(event);
+      },
     });
     engine.setGlobalConfig(loadGlobalConfig());
     engineRef.current = engine;
@@ -320,6 +400,8 @@ export default function App() {
     window.addEventListener('keydown', unlockOnce, { passive: true });
 
     return () => {
+      mpClientRef.current?.disconnect();
+      mpClientRef.current = null;
       window.removeEventListener('pointerdown', unlockOnce);
       window.removeEventListener('keydown', unlockOnce);
       delete (window as unknown as { __purgeDebug?: unknown }).__purgeDebug;
@@ -327,6 +409,131 @@ export default function App() {
       engineRef.current = null;
     };
   }, []);
+
+  // Periodic multiplayer sync loop (15Hz player state including pause heartbeats; Bun broadcasts 10Hz snapshots)
+  useEffect(() => {
+    if ((mode !== 'playing' && mode !== 'paused') || !coopStarted || !mpRoom) return;
+    let lastSerialized = '';
+    let lastSentAt = 0;
+    const playerTimer = window.setInterval(() => {
+      const client = mpClientRef.current;
+      const engine = engineRef.current;
+      if (!client?.isConnected() || !engine) return;
+      const state = engine.getLocalPlayerSyncState();
+      const serialized = JSON.stringify(state);
+      const now = performance.now();
+      if (serialized !== lastSerialized || now - lastSentAt >= 500) {
+        lastSerialized = serialized;
+        lastSentAt = now;
+        client.sendPlayerState(state);
+      }
+    }, 66);
+
+    return () => {
+      window.clearInterval(playerTimer);
+    };
+  }, [mode, coopStarted, mpRoom]);
+
+  const getOrConnectMpClient = useCallback(async () => {
+    if (!mpClientRef.current) {
+      mpClientRef.current = new MultiplayerClient({
+        onConnectionChange: (conn) => setMpConnected(conn),
+        onRoomState: (state) => {
+          setMpError(null);
+          setMpRoom(state);
+        },
+        onGameStarted: (payload) => {
+          setMpOpen(false);
+          setMapId(payload.mapId);
+          setDifficulty(payload.difficulty);
+          const myId = mpRoomRef.current?.youId ?? '';
+          const isHost = payload.hostId === myId;
+          setMpRoom((prev) => (prev ? { ...prev, started: true, seed: payload.seed } : prev));
+          setCoopStarted(true);
+          void tryEnterMobileLandscape();
+          engineRef.current?.startCoopGame(
+            payload.seed,
+            payload.mapId,
+            payload.difficulty,
+            payload.playerCount,
+            myId,
+            playerNameRef.current,
+            isHost,
+            payload.players
+          );
+          if (engineRef.current) {
+            mpClientRef.current?.sendPlayerState(engineRef.current.getLocalPlayerSyncState());
+          }
+        },
+        onRemotePlayerState: (fromId, state) => {
+          engineRef.current?.upsertRemotePlayer({ ...state, id: fromId });
+        },
+        onRemotePlayerLeft: (fromId, leftName, reason) => {
+          engineRef.current?.removeRemotePlayer(fromId);
+          pushCoopNotice(
+            reason === 'inactivity'
+              ? `${leftName} fue expulsado por inactividad`
+              : `${leftName} ha abandonado la sala`,
+            4800
+          );
+        },
+        onPlayerDied: ({ id, name, cause }) => {
+          engineRef.current?.markRemotePlayerDead(id);
+          pushCoopNotice(
+            cause ? `${name} fue eliminado por ${cause}` : `${name} ha sido eliminado`,
+            5200
+          );
+        },
+        onTeamWiped: (cause) => {
+          engineRef.current?.handleCoopTeamWiped(cause);
+        },
+        onInactivityWarning: ({ message }) => {
+          pushCoopNotice(message, 6500);
+        },
+        onKicked: ({ message }) => {
+          setCoopStarted(false);
+          setMpRoom(null);
+          mpClientRef.current?.disconnect();
+          engineRef.current?.clearCoopSession();
+          engineRef.current?.returnToTitle();
+          setMpError(message);
+          pushCoopNotice(message, 6500);
+        },
+        onWorldSnapshot: (_fromId, snap) => {
+          engineRef.current?.applyServerWorldSnapshot(snap);
+        },
+        onWorldEvent: (fromId, ev) => {
+          engineRef.current?.applyCoopWorldEvent(ev, fromId);
+        },
+        onPlayerDamaged: (dmg) => {
+          engineRef.current?.applyServerPlayerDamaged(dmg);
+        },
+        onError: (err) => setMpError(err.message),
+      });
+    }
+    if (!mpClientRef.current.isConnected()) {
+      setMpConnecting(true);
+      setMpError(null);
+      try {
+        await mpClientRef.current.connect();
+      } catch (err) {
+        setMpError(err instanceof Error ? err.message : 'Error al conectar al servidor multijugador Bun');
+        throw err;
+      } finally {
+        setMpConnecting(false);
+      }
+    }
+    return mpClientRef.current;
+  }, [pushCoopNotice]);
+
+  const handleChangePlayerName = (next: string) => {
+    setPlayerName(next);
+    try {
+      window.localStorage.setItem('noche_de_purga_player_name', next);
+    } catch {
+      // Ignore
+    }
+  };
 
   const handleSelectMap = (nextMap: MapId) => {
     setMapId(nextMap);
@@ -369,6 +576,7 @@ export default function App() {
   }, []);
 
   const handleRequestStartMatch = () => {
+    engineRef.current?.clearCoopSession();
     void tryEnterMobileLandscape();
     if (globalConfig.showIntroCinematic) {
       setCinematicMapId(mapId);
@@ -402,6 +610,12 @@ export default function App() {
           keybinds={globalConfig.keybinds}
           onOpenConfig={() => setConfigOpen(true)}
           onOpenWiki={() => setWikiOpen(true)}
+          onOpenMultiplayer={() => {
+            setMpError(null);
+            setMpOpen(true);
+          }}
+          canInstallPwa={!isStandalone}
+          onInstallPwa={() => void handleInstallPwa()}
           onStart={handleRequestStartMatch}
         />
       )}
@@ -433,6 +647,14 @@ export default function App() {
           onReload={() => engineRef.current?.triggerReload()}
           onTouchMove={(x, y) => engineRef.current?.setTouchMove(x, y)}
           onTouchSprint={(held) => engineRef.current?.setTouchSprint(held)}
+          onCycleSpectate={(dir) => engineRef.current?.cycleSpectateTarget(dir)}
+          onLeaveSpectate={() => {
+            setCoopStarted(false);
+            setMpRoom(null);
+            mpClientRef.current?.leaveRoom();
+            engineRef.current?.clearCoopSession();
+            engineRef.current?.returnToTitle();
+          }}
         />
       )}
 
@@ -466,7 +688,13 @@ export default function App() {
           }
           onResume={() => engineRef.current?.togglePause()}
           onRestart={() => engineRef.current?.startNewGame(undefined, true, mapId, companionCount)}
-          onTitle={() => engineRef.current?.returnToTitle()}
+          onTitle={() => {
+            setCoopStarted(false);
+            setMpRoom(null);
+            mpClientRef.current?.leaveRoom();
+            engineRef.current?.clearCoopSession();
+            engineRef.current?.returnToTitle();
+          }}
         />
       )}
 
@@ -479,6 +707,68 @@ export default function App() {
       )}
 
       {wikiOpen && <WikiModal onClose={() => setWikiOpen(false)} />}
+
+      {mpOpen && (
+        <MultiplayerLobbyModal
+          connected={mpConnected}
+          connecting={mpConnecting}
+          error={mpError}
+          room={mpRoom}
+          playerName={playerName}
+          onChangePlayerName={handleChangePlayerName}
+          defaultMapId={mapId}
+          defaultDifficulty={difficulty}
+          onCreateRoom={async (m, d) => {
+            try {
+              const client = await getOrConnectMpClient();
+              client.createRoom(playerName, globalConfig.skinId, m, d);
+            } catch {
+              // Error already surfaced in mpError
+            }
+          }}
+          onJoinRoom={async (code) => {
+            try {
+              const client = await getOrConnectMpClient();
+              client.joinRoom(code, playerName, globalConfig.skinId);
+            } catch {
+              // Error already surfaced in mpError
+            }
+          }}
+          onLeaveRoom={() => {
+            setCoopStarted(false);
+            mpClientRef.current?.leaveRoom();
+            setMpRoom(null);
+            engineRef.current?.clearCoopSession();
+          }}
+          onUpdateSettings={(m, d) => {
+            mpClientRef.current?.updateSettings(m, d);
+          }}
+          onToggleReady={(ready) => {
+            mpClientRef.current?.setReady(ready);
+          }}
+          onStartGame={() => {
+            mpClientRef.current?.startGame();
+          }}
+          onClose={() => setMpOpen(false)}
+        />
+      )}
+
+      {coopNotices.length > 0 && (
+        <div
+          data-testid="coop-notices"
+          className="fixed top-14 left-1/2 -translate-x-1/2 z-50 pointer-events-none flex flex-col items-center gap-1"
+        >
+          {coopNotices.map((notice) => (
+            <div
+              key={notice.id}
+              data-testid="coop-leave-notice"
+              className="font-hud text-sm sm:text-base font-bold tracking-[0.12em] text-white hud-text-shadow text-center"
+            >
+              {notice.text}
+            </div>
+          ))}
+        </div>
+      )}
 
       <LandscapeGuard onPortraitChange={handlePortraitChange} />
     </main>

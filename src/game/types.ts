@@ -437,7 +437,7 @@ export interface Projectile {
   vy: number;
   life: number;
   damage: number;
-  fromOwner?: 'player' | 'companion';
+  fromOwner?: 'player' | 'companion' | 'remote';
   fromVent?: boolean;
   isBolt?: boolean;
 }
@@ -1034,6 +1034,9 @@ export interface HudSnapshot {
   secretEscapeUnlocked: boolean;
   matchTwist: { id: MatchTwistId; title: string; effectShort: string };
   activeChaosEvent: { id: ChaosEventId; title: string; timeLeft: number } | null;
+  spectating?: boolean;
+  spectateTargetName?: string | null;
+  aliveTeammatesCount?: number;
   minimap: MinimapSnapshot;
   sessionSeed: number;
 }

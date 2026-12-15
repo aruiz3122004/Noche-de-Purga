@@ -1559,9 +1559,16 @@ test('El Gigante nerfed short-range vision: cannot see player through building w
     'El Gigante should spot an exposed player directly in front within short vision range'
   );
 
+  const midOutdoorsPlayer = makeTestPlayer(giant.x + 600, giant.y, 0);
+  assert.equal(
+    canGiantSeePlayer(giant, midOutdoorsPlayer, map, 1.0),
+    true,
+    'El Gigante should spot an exposed player at 600px outdoors with flashlight on'
+  );
+
   // Flashlight off shrinks El Gigante sight distance further
   closePlayer.flashlightOn = false;
-  closePlayer.x = giant.x + 265;
+  closePlayer.x = giant.x + Math.round(GIGANTE_VISION_RANGE * 0.9);
   assert.equal(
     canGiantSeePlayer(giant, closePlayer, map, 1.0),
     false,

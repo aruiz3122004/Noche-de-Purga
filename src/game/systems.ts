@@ -863,8 +863,8 @@ export const SUPER_BOSS_INTERVAL_SEC = 150;
 export const SUPER_BOSS_WARN_SEC = 12;
 export const SUPER_BOSS_DURATION_SEC = 42;
 export const CAMIONETA_WALL_RAM_HITS = 3;
-export const GIGANTE_VISION_RANGE = 300;
-export const GIGANTE_VISION_HALF_ANGLE = 1.72; // ~98° half-angle (cannot see behind back unless point-blank)
+export const GIGANTE_VISION_RANGE = 1100;
+export const GIGANTE_VISION_HALF_ANGLE = 2.45; // ~140° half-angle (~280° predator peripheral vision)
 
 /**
  * Absolute hiding protection check:
@@ -928,8 +928,8 @@ export function canGiantSeePlayer(
   if (map.mapId === 'factoria' && player.inVent) return false;
 
   const d = dist(boss.x, boss.y, player.x, player.y);
-  const darkFactor = player.flashlightOn ? 1.0 : 0.78;
-  const maxRange = GIGANTE_VISION_RANGE * clamp(visionMult, 0.5, 1.15) * darkFactor;
+  const darkFactor = player.flashlightOn ? 1.0 : 0.80;
+  const maxRange = GIGANTE_VISION_RANGE * clamp(visionMult, 0.78, 1.2) * darkFactor;
   if (d > maxRange) return false;
 
   // Must ALWAYS have clear unobstructed line of sight — never sees through exterior walls!
@@ -937,8 +937,8 @@ export function canGiantSeePlayer(
     return false;
   }
 
-  // Within very close range (<= 95px unobstructed), he senses movement around him; otherwise forward cone
-  if (d <= 95) return true;
+  // Within close range (<= 340px unobstructed), he senses movement around him; otherwise wide forward cone
+  if (d <= 340) return true;
   const ang = Math.atan2(player.y - boss.y, player.x - boss.x);
   return Math.abs(normalizeAngle(ang - boss.facing)) <= GIGANTE_VISION_HALF_ANGLE;
 }
@@ -964,7 +964,7 @@ export function createSuperBossState(mapId: MapId): SuperBossState {
     vy: 0,
     radius: isSelva ? 22 : isFactoria ? 36 : 34,
     facing: 0,
-    speed: isSelva ? 174 : isFactoria ? 365 : 164,
+    speed: isSelva ? 174 : isFactoria ? 365 : 228,
     walkCycle: 0,
     stepAccum: 0,
     attackCooldown: 0,
@@ -1174,8 +1174,8 @@ export function updateSuperBoss(
     boss.kind === 'gigante' &&
     sameFloor &&
     !playerHidden &&
-    dToPlayer <= 135 &&
-    (player.noiseLevel >= 0.72 || player.muzzleFlashTimer > 0);
+    ((player.muzzleFlashTimer > 0 && dToPlayer <= 780) ||
+      (player.noiseLevel >= 0.48 && dToPlayer <= 520));
 
   const bossInVisionRange =
     boss.kind === 'gigante'
@@ -1190,12 +1190,12 @@ export function updateSuperBoss(
     if (bossInVisionRange) {
       boss.recentlySawPlayerTimer = 1.6;
       boss.alerted = true;
-      boss.chaseMemoryTimer = boss.kind === 'gigante' ? 4.2 : 6.0;
+      boss.chaseMemoryTimer = boss.kind === 'gigante' ? 13.0 : 6.0;
       boss.lastKnownX = player.x;
       boss.lastKnownY = player.y;
     } else if (giantHearsCloseLoud) {
       boss.alerted = true;
-      boss.chaseMemoryTimer = Math.max(boss.chaseMemoryTimer, 2.8);
+      boss.chaseMemoryTimer = Math.max(boss.chaseMemoryTimer, 4.5);
       boss.lastKnownX = player.x;
       boss.lastKnownY = player.y;
     }
@@ -1381,9 +1381,9 @@ export function updateSuperBoss(
 
   if (boss.kind === 'gigante') {
     if (!playerHidden && bossInVisionRange) {
-      // Actively sees exposed player -> chase directly
-      tx = player.x;
-      ty = player.y;
+      // Actively sees exposed player -> predictive lead pursuit to intercept sprinting runners!
+      tx = clamp(player.x + player.vx * 0.35, 90, map.width - 90);
+      ty = clamp(player.y + player.vy * 0.35, 90, map.height - 90);
       activelyChasing = true;
     } else if (!playerHidden && boss.chaseMemoryTimer > 0) {
       // Lost LoS recently -> storm toward last known position; if reached without re-spotting, lose aggro!
@@ -1396,13 +1396,18 @@ export function updateSuperBoss(
         activelyChasing = false;
       }
     } else {
-      // Unalerted or player escaped LoS -> patrol nearby streets instead of omniscient wallhack tracking!
+      // Unalerted or player escaped LoS -> patrol streets, gently sweeping toward player's general sector when far
       boss.alerted = false;
       activelyChasing = false;
       boss.patrolTimer -= dt;
       if (boss.patrolTimer <= 0) {
-        boss.patrolTimer = 3.2;
-        boss.patrolAngle = boss.patrolAngle + 0.95;
+        boss.patrolTimer = 2.0;
+        if (!playerHidden && dToPlayer > 520) {
+          const toSector = Math.atan2(player.y - boss.y, player.x - boss.x);
+          boss.patrolAngle = lerpAngle(boss.patrolAngle, toSector, 0.65);
+        } else {
+          boss.patrolAngle = boss.patrolAngle + 0.95;
+        }
       }
       tx = clamp(boss.x + Math.cos(boss.patrolAngle) * 340, 220, map.width - 220);
       ty = clamp(boss.y + Math.sin(boss.patrolAngle) * 340, 220, map.height - 220);
@@ -1414,9 +1419,11 @@ export function updateSuperBoss(
   }
 
   const ang = Math.atan2(ty - boss.y, tx - boss.x);
-  boss.facing = lerpAngle(boss.facing, ang, Math.min(1, 5.5 * dt));
+  const turnRate = boss.kind === 'gigante' && activelyChasing ? 9.0 : 5.5;
+  boss.facing = lerpAngle(boss.facing, ang, Math.min(1, turnRate * dt));
 
-  const moveSpd = (activelyChasing ? boss.speed : boss.speed * 0.74) * speedMult;
+  const giantChaseBoost = boss.kind === 'gigante' && activelyChasing && bossInVisionRange ? 1.20 : 1.0;
+  const moveSpd = (activelyChasing ? boss.speed * giantChaseBoost : boss.speed * 0.78) * speedMult;
   boss.vx = Math.cos(boss.facing) * moveSpd;
   boss.vy = Math.sin(boss.facing) * moveSpd;
   boss.x = clamp(boss.x + boss.vx * dt, 90, map.width - 90);

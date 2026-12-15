@@ -41,6 +41,13 @@ export default defineConfig(() => {
     server: {
       // Allow Cloudflare Tunnel (*.trycloudflare.com) and external hosts
       allowedHosts: true as const,
+      // Proxy WebSocket multiplayer traffic to the Bun authoritative server (:8080)
+      proxy: {
+        '/ws': {
+          target: 'ws://127.0.0.1:8080',
+          ws: true,
+        },
+      },
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modify—file watching is disabled to prevent flickering during agent edits.
       hmr: process.env.DISABLE_HMR !== 'true',

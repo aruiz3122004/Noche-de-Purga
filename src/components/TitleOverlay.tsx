@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { Download } from 'lucide-react';
 import { KeyBindings } from '../game/config';
 import { DifficultyLevel, MapId } from '../game/types';
 import { BindingBadge } from './Keycap';
@@ -15,6 +16,9 @@ interface TitleOverlayProps {
   keybinds: KeyBindings;
   onOpenConfig: () => void;
   onOpenWiki: () => void;
+  onOpenMultiplayer: () => void;
+  canInstallPwa?: boolean;
+  onInstallPwa?: () => void;
   onStart: () => void;
 }
 
@@ -42,6 +46,9 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
   keybinds,
   onOpenConfig,
   onOpenWiki,
+  onOpenMultiplayer,
+  canInstallPwa = false,
+  onInstallPwa,
   onStart,
 }) => {
   const [step, setStep] = useState<'landing' | 'setup'>('landing');
@@ -73,6 +80,17 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
       {step === 'landing' ? (
         /* STEP 1: Pure minimal horror title + NUEVA PARTIDA + CONFIGURACIÓN + INSTRUCTIVO / WIKI */
         <div className="relative z-10 flex-1 flex flex-col items-center justify-center px-6 py-4 text-center min-h-full">
+          {canInstallPwa && (
+            <button
+              type="button"
+              data-testid="download-pwa-btn"
+              onClick={onInstallPwa}
+              className="fixed top-3 left-3 sm:top-4 sm:left-4 z-30 pointer-events-auto inline-flex items-center gap-2 px-3 py-1.5 bg-zinc-700/80 hover:bg-zinc-600/90 border border-white/20 text-xs sm:text-sm font-hud font-semibold tracking-[0.1em] text-white cursor-pointer transition-colors shadow-[0_4px_14px_rgba(0,0,0,0.6)]"
+            >
+              <Download className="w-4 h-4 shrink-0" />
+              <span>Descargar juego</span>
+            </button>
+          )}
           <div className="pointer-events-auto flex flex-col items-center">
             {/* Cracked porcelain mask crest */}
             <svg
@@ -124,6 +142,16 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
             >
               <span>NUEVA PARTIDA</span>
               <span className="block h-[2px] w-16 group-hover:w-full mx-auto mt-2 [@media(max-height:520px)]:mt-1 bg-[#dc2626] transition-all duration-300 shadow-[0_0_14px_rgba(220,38,38,0.9)]" />
+            </button>
+
+            <button
+              type="button"
+              data-open-multiplayer="true"
+              onClick={onOpenMultiplayer}
+              className="group relative mt-2 sm:mt-3 [@media(max-height:520px)]:mt-1 font-display text-base sm:text-lg [@media(max-height:520px)]:text-sm font-semibold tracking-[0.24em] uppercase text-amber-200/90 hover:text-white py-1.5 sm:py-2 [@media(max-height:520px)]:py-1 px-6 cursor-pointer transition-all hud-text-shadow active:scale-[0.98] focus-visible:outline-1 focus-visible:outline-white/70"
+            >
+              <span>MULTIJUGADOR (4P)</span>
+              <span className="block h-[1.5px] w-12 group-hover:w-full mx-auto mt-1.5 [@media(max-height:520px)]:mt-1 bg-amber-400/70 group-hover:bg-[#dc2626] transition-all duration-300" />
             </button>
 
             <button

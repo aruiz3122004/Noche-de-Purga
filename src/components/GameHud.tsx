@@ -36,6 +36,8 @@ interface GameHudProps {
   onReload: () => void;
   onTouchMove: (x: number, y: number) => void;
   onTouchSprint: (held: boolean) => void;
+  onCycleSpectate?: (dir: 1 | -1) => void;
+  onLeaveSpectate?: () => void;
 }
 
 function formatCountdown(sec: number): string {
@@ -94,6 +96,8 @@ export const GameHud: React.FC<GameHudProps> = ({
   onReload,
   onTouchMove,
   onTouchSprint,
+  onCycleSpectate,
+  onLeaveSpectate,
 }) => {
   const { isTouchLayout, isCompactLandscape } = useViewportLayout();
   const [sprintActive, setSprintActive] = useState(false);
@@ -437,7 +441,7 @@ export const GameHud: React.FC<GameHudProps> = ({
           </div>
 
           {/* DESKTOP: 8-Slot Unboxed Weapon Grid (2 rows × 4 cols) with Physical Keycaps */}
-          {!isTouchLayout ? (
+          {!hud.spectating && (!isTouchLayout ? (
             <>
               <div
                 data-testid="weapon-hotbar"
@@ -588,7 +592,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                 <span className="font-mono-tabular text-amber-300 animate-pulse">Recargando...</span>
               )}
             </div>
-          )}
+          ))}
 
           {/* Unboxed Escape Tracker & Minimalist Objective List */}
           <div className="flex flex-col gap-0.5 pt-0.5">
@@ -931,8 +935,76 @@ export const GameHud: React.FC<GameHudProps> = ({
           </div>
         )}
 
-        {/* 12-CAMERA CCTV MONITOR OVERLAY */}
-        {hud.cctvOpen ? (
+        {/* 12-CAMERA CCTV MONITOR OR SPECTATOR BAR (+ MAP!) OR MOBILE/MINIMAP */}
+        {hud.spectating ? (
+          <div className="flex items-end justify-between gap-2 w-full">
+            <div
+              data-testid="spectator-bar"
+              className="pointer-events-auto mx-auto w-full max-w-xl flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 bg-black/70 border border-white/20 hud-text-shadow"
+            >
+              <div className="flex flex-col">
+                <span className="font-mono-tabular text-[10px] uppercase tracking-[0.22em] text-[#dc2626] font-bold">
+                  Modo Espectador
+                </span>
+                <span className="font-display text-sm sm:text-base font-bold uppercase tracking-[0.14em] text-white">
+                  Siguiendo a {hud.spectateTargetName ?? 'Superviviente'}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  data-testid="spectate-map-btn"
+                  onClick={() => onSetMapExpanded(!mapExpanded)}
+                  className="px-2.5 py-1 border border-white/30 hover:border-white text-xs font-hud uppercase tracking-wider text-white cursor-pointer"
+                >
+                  {mapExpanded ? 'Cerrar Mapa' : 'Mapa'}
+                </button>
+                {(hud.aliveTeammatesCount ?? 0) > 1 && (
+                  <>
+                    <button
+                      type="button"
+                      data-testid="spectate-prev-btn"
+                      onClick={() => onCycleSpectate?.(-1)}
+                      className="px-2.5 py-1 border border-white/30 hover:border-white text-xs font-hud uppercase tracking-wider text-white cursor-pointer"
+                    >
+                      ◀ Anterior
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="spectate-next-btn"
+                      onClick={() => onCycleSpectate?.(1)}
+                      className="px-2.5 py-1 border border-white/30 hover:border-white text-xs font-hud uppercase tracking-wider text-white cursor-pointer"
+                    >
+                      Siguiente ▶
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  data-testid="spectate-leave-btn"
+                  onClick={() => onLeaveSpectate?.()}
+                  className="px-3 py-1 bg-[#991b1b] hover:bg-[#dc2626] text-xs font-hud font-bold uppercase tracking-wider text-white cursor-pointer"
+                >
+                  Salir
+                </button>
+              </div>
+            </div>
+
+            {(mapExpanded || !isTouchLayout) && (
+              <InteractiveMinimap
+                minimap={hud.minimap}
+                missions={hud.missions}
+                expanded={mapExpanded}
+                onSetExpanded={onSetMapExpanded}
+                activeKillers={hud.activeKillers}
+                maxKillers={hud.maxKillers}
+                mapLightActive={hud.mapLightTime > 0}
+                mapToggleBinding={keybinds.toggleMap}
+              />
+            )}
+          </div>
+        ) : hud.cctvOpen ? (
           <div
             data-testid="cctv-bar"
             className="pointer-events-auto self-center w-full max-w-2xl flex flex-col gap-2 px-2 pb-1 hud-text-shadow"

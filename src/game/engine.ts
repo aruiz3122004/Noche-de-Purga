@@ -1,3 +1,11 @@
+import { getCoopBalance } from '../multiplayer/coopBalance';
+import {
+  LobbyPlayerInfo,
+  PlayerDamagedPayload,
+  RemotePlayerSync,
+  WorldEventPayload,
+  WorldSnapshotPayload,
+} from '../multiplayer/protocol';
 import {
   NavGrid,
   KillerSpawnerState,
@@ -45,6 +53,8 @@ import {
   stepPhysicsProps,
 } from './physics';
 import {
+  GIGANTE_VISION_HALF_ANGLE,
+  MATCH_TWISTS,
   MAX_AXE_USES,
   MAX_BAT_USES,
   MAX_FLASH_CHARGES,
@@ -168,6 +178,7 @@ export interface EngineCallbacks {
   onToggleMap?: () => void;
   onToggleInventory?: () => void;
   onOpenPuzzle?: (puzzle: ActivePuzzleView | null) => void;
+  onCoopWorldEvent?: (event: WorldEventPayload) => void;
 }
 
 const BEST_TIME_KEY = 'noche_de_purga_best_sec_v3';
@@ -303,6 +314,29 @@ export class PurgeGameEngine {
   private cachedCompassClue: ReturnType<typeof computeActiveObjectiveHint> | null = null;
   private lastCompassUpdate = -1;
 
+  // Online Cooperative Multiplayer (up to 4 players via Go WebSocket server)
+  private coopActive = false;
+  private coopPlayerCount = 1;
+  private coopIsHost = true;
+  private coopLocalId = '';
+  private coopLocalName = 'Superviviente';
+  private remotePlayers = new Map<
+    string,
+    RemotePlayerSync & {
+      targetX: number;
+      targetY: number;
+      targetFacing: number;
+      swingTimer?: number;
+      swingDuration?: number;
+      swingDir?: number;
+    }
+  >();
+  private killerTargets = new Map<string, { x: number; y: number; vx: number; vy: number; facing: number }>();
+  private bossTarget: { x: number; y: number; vx: number; vy: number; facing: number } | null = null;
+  private coopTotalKillersCount = 0;
+  private spectating = false;
+  private spectateTargetId: string | null = null;
+
   constructor(container: HTMLElement, callbacks: EngineCallbacks) {
     this.container = container;
     this.callbacks = callbacks;
@@ -313,9 +347,7 @@ export class PurgeGameEngine {
     this.canvas.tabIndex = 0;
     this.container.appendChild(this.canvas);
 
-    const ctx =
-      this.canvas.getContext('2d', { alpha: false, desynchronized: true } as CanvasRenderingContext2DSettings) ??
-      this.canvas.getContext('2d', { alpha: false });
+    const ctx = this.canvas.getContext('2d', { alpha: false });
     if (!ctx) throw new Error('Could not initialize 2D canvas context');
     this.ctx = ctx;
 
@@ -732,6 +764,16 @@ export class PurgeGameEngine {
       squashY: 1,
     };
     this.killers = createInitialKillers(this.map, this.difficulty);
+    // Apply 2-4 player online cooperative difficulty scaling
+    if (this.coopActive && this.coopPlayerCount > 1) {
+      const coop = getCoopBalance(this.coopPlayerCount);
+      for (const k of this.killers) {
+        k.maxHp = Math.round(k.maxHp * coop.killerHpMult);
+        k.hp = k.maxHp;
+        k.chaseSpeed = Math.round(k.chaseSpeed * coop.killerSpeedBonus);
+      }
+      this.superBoss.nextSpawnIn = Math.max(45, Math.round(this.superBoss.nextSpawnIn * coop.bossCountdownMult));
+    }
     this.spells = [];
     this.noiseRipples = [];
     this.projectiles = [];
@@ -741,7 +783,10 @@ export class PurgeGameEngine {
     this.clueDropTimer = 4.5;
     this.factoryPowerOn = true;
     const outageBase = this.difficulty === 'pesadilla' ? 54 : this.difficulty === 'dificil' ? 88 : 132;
-    this.factoryPowerOutageTimer = outageBase + Math.floor(this.rng() * 28);
+    const coopOutageMult = this.coopActive && this.coopPlayerCount > 1
+      ? getCoopBalance(this.coopPlayerCount).bossCountdownMult
+      : 1;
+    this.factoryPowerOutageTimer = Math.round((outageBase + Math.floor(this.rng() * 28)) * coopOutageMult);
     this.factoryClueLevel = 0;
     this.finalAlertTriggered = false;
     this.finalAlertActive = false;
@@ -765,6 +810,11 @@ export class PurgeGameEngine {
     this.hitstopTimer = 0;
     this.deathDelayTimer = 0;
     this.pendingDeathCause = null;
+    this.spectating = false;
+    this.spectateTargetId = null;
+    this.killerTargets.clear();
+    this.bossTarget = null;
+    this.coopTotalKillersCount = 0;
     this.activePrompt = null;
     this.lightningFlash = 0;
     this.destelloFlash = 0;
@@ -813,7 +863,7 @@ export class PurgeGameEngine {
   }
 
   public useInventorySlot(slot: InventorySlotId): void {
-    if (this.mode !== 'playing') return;
+    if (this.mode !== 'playing' || this.spectating) return;
     this.audio.unlock();
     const res = useInventoryItem(this.player, slot);
     if (res.toggleFlashlight) {
@@ -825,6 +875,16 @@ export class PurgeGameEngine {
       this.audio.playPowerToggle(true);
     } else if (res.used) {
       this.audio.playPickup();
+    }
+    if (this.coopActive && (res.activatedMapLight || res.used)) {
+      this.callbacks.onCoopWorldEvent?.({
+        kind: 'item_used',
+        itemKind: res.activatedMapLight ? 'map_light' : slot,
+        x: Math.round(this.player.x),
+        y: Math.round(this.player.y),
+        floor: this.player.floor,
+        playerName: this.coopLocalName,
+      });
     }
     if (res.banner) {
       this.showBanner(res.banner, 2.4);
@@ -851,6 +911,789 @@ export class PurgeGameEngine {
       this.initWorld(this.map.seed);
       this.pushHudSnapshot(true);
     }
+  }
+
+  public startCoopGame(
+    seed: number,
+    mapId: MapId,
+    difficulty: DifficultyLevel,
+    playerCount: number,
+    localId: string,
+    localName: string,
+    isHost: boolean,
+    players: LobbyPlayerInfo[] = []
+  ): void {
+    this.coopActive = true;
+    this.coopPlayerCount = Math.max(1, Math.min(4, playerCount));
+    this.coopIsHost = isHost;
+    this.coopLocalId = localId;
+    this.coopLocalName = localName || 'Superviviente';
+    this.remotePlayers.clear();
+    this.killerTargets.clear();
+    this.bossTarget = null;
+    this.coopTotalKillersCount = 0;
+    this.spectating = false;
+    this.spectateTargetId = null;
+    this.difficulty = difficulty;
+    // In online coop, disable AI bots so human players form the squad
+    this.startNewGame(seed, true, mapId, 0);
+
+    // Offset initial spawn slightly per squad slot so teammates don't overlap on Frame 1
+    const myIdx = Math.max(0, players.findIndex((pl) => pl.id === localId));
+    const offsets: [number, number][] = [
+      [0, 0],
+      [32, 0],
+      [-32, 0],
+      [0, 32],
+    ];
+    const [ox, oy] = offsets[myIdx % offsets.length];
+    this.player.x += ox;
+    this.player.y += oy;
+    this.camX = this.player.x;
+    this.camY = this.player.y;
+
+    for (let i = 0; i < players.length; i++) {
+      const pl = players[i];
+      if (!pl.id || pl.id === localId) continue;
+      const [rx, ry] = offsets[i % offsets.length];
+      this.upsertRemotePlayer({
+        id: pl.id,
+        name: pl.name,
+        skinId: pl.skinId,
+        x: this.player.x - ox + rx,
+        y: this.player.y - oy + ry,
+        facing: 0,
+        floor: this.player.floor,
+        hp: this.player.maxHp,
+        maxHp: this.player.maxHp,
+        flashlightOn: true,
+        sprinting: false,
+        inVent: false,
+        hiding: false,
+        weapon: 'none',
+        swinging: false,
+        alive: true,
+        walkCycle: 0,
+      });
+    }
+
+    const bal = getCoopBalance(this.coopPlayerCount);
+    this.showBanner(`COOP ${this.coopPlayerCount}P · ${bal.label.toUpperCase()}`, 3.2);
+  }
+
+  public clearCoopSession(): void {
+    this.coopActive = false;
+    this.coopPlayerCount = 1;
+    this.coopIsHost = true;
+    this.remotePlayers.clear();
+    this.killerTargets.clear();
+    this.bossTarget = null;
+    this.coopTotalKillersCount = 0;
+    this.spectating = false;
+    this.spectateTargetId = null;
+  }
+
+  private getAliveRemotePlayers(): (RemotePlayerSync & {
+    targetX: number;
+    targetY: number;
+    targetFacing: number;
+    swingTimer?: number;
+  })[] {
+    const out: (RemotePlayerSync & {
+      targetX: number;
+      targetY: number;
+      targetFacing: number;
+      swingTimer?: number;
+    })[] = [];
+    for (const rp of this.remotePlayers.values()) {
+      if (rp.alive) out.push(rp);
+    }
+    return out;
+  }
+
+  private getSpectatedRemotePlayer() {
+    if (!this.spectating) return null;
+    const alive = this.getAliveRemotePlayers();
+    if (alive.length === 0) return null;
+    const found = this.spectateTargetId ? alive.find((r) => r.id === this.spectateTargetId) : null;
+    const target = found ?? alive[0];
+    this.spectateTargetId = target.id;
+    return target;
+  }
+
+  public cycleSpectateTarget(dir: 1 | -1 = 1): void {
+    if (!this.spectating) return;
+    const alive = this.getAliveRemotePlayers();
+    if (alive.length <= 1) return;
+    const idx = alive.findIndex((r) => r.id === this.spectateTargetId);
+    const nextIdx = (idx === -1 ? 0 : idx + dir + alive.length) % alive.length;
+    this.spectateTargetId = alive[nextIdx].id;
+    this.pushHudSnapshot(true);
+  }
+
+  public markRemotePlayerDead(id: string): void {
+    const rp = this.remotePlayers.get(id);
+    if (rp) {
+      rp.alive = false;
+      rp.hp = 0;
+    }
+    if (this.spectating && this.spectateTargetId === id) {
+      const next = this.getAliveRemotePlayers()[0];
+      if (next) {
+        this.spectateTargetId = next.id;
+      } else {
+        this.spectating = false;
+        this.spectateTargetId = null;
+        this.finishRun('caught', null, this.pendingDeathCause ?? 'Equipo eliminado');
+      }
+      this.pushHudSnapshot(true);
+    }
+  }
+
+  public handleCoopTeamWiped(cause: string): void {
+    if (!this.coopActive || this.mode !== 'playing') return;
+    this.spectating = false;
+    this.spectateTargetId = null;
+    this.deathDelayTimer = 0;
+    this.finishRun('caught', null, cause || this.pendingDeathCause || 'Equipo eliminado');
+  }
+
+  public applyCoopWorldEvent(event: WorldEventPayload, fromId?: string): void {
+    if (!this.coopActive) return;
+    if (event.kind === 'pickup_taken' && event.targetId) {
+      const pk = this.map.pickups.find((p) => p.id === event.targetId);
+      if (pk && !pk.collected) {
+        pk.collected = true;
+        pk.respawnTimer =
+          pk.kind === 'code_note' || pk.kind === 'tablet_cctv' || pk.kind === 'escape_part' || pk.kind === 'car_key'
+            ? 0
+            : 100;
+        if (pk.kind === 'escape_part') {
+          const res = collectEscapePart(this.player, pk.partId ?? pk.id);
+          if (res.collectedNow) {
+            this.audio.playEscapeFanfare();
+            this.showBanner(`Equipo: ${pk.label ?? 'Pieza'} (${res.totalCollected}/${res.totalRequired})`, 2.4);
+            this.checkAndTriggerFinalAlert();
+            this.pushHudSnapshot(true);
+          }
+        } else if (pk.kind === 'code_note') {
+          this.player.hasCodeNote = true;
+          this.player.discoveredCode = this.map.securityCode;
+          this.showBanner(`Equipo encontró Código · ${this.map.securityCode}`, 2.6);
+          this.pushHudSnapshot(true);
+        } else if (pk.kind === 'car_key' && pk.carId && !this.player.carKeyIds.includes(pk.carId)) {
+          this.player.carKeyIds.push(pk.carId);
+          this.pushHudSnapshot(true);
+        }
+      }
+    } else if (event.kind === 'killer_killed' && event.targetId) {
+      const idx = this.killers.findIndex((k) => k.id === event.targetId);
+      if (idx >= 0) {
+        const k = this.killers[idx];
+        this.killers.splice(idx, 1);
+        this.killersEliminated++;
+        this.addBloodDecal(k.x, k.y, k.floor, 22);
+        this.spawnParticles(k.x, k.y, k.floor, 18, 'blood', '#991b1b', 180);
+      }
+    } else if (event.kind === 'puzzle_solved' && event.targetId) {
+      const node = this.map.puzzles.find((pz) => pz.id === event.targetId);
+      if (node && !node.solved) {
+        node.solved = true;
+        this.puzzlesSolved++;
+        if (node.kind === 'circuits') this.player.hasCircuitsSolved = true;
+        else if (node.kind === 'keypad') this.player.hasKeypadSolved = true;
+        else if (node.kind === 'wires') this.player.hasWiresSolved = true;
+        else if (node.kind === 'sequence') this.player.hasSequenceSolved = true;
+        else if (node.kind === 'frequency') this.player.hasFrequencySolved = true;
+        this.pushHudSnapshot(true);
+      }
+    } else if (event.kind === 'door_barricade' && event.targetId) {
+      const d = this.map.doorways.find((dr) => dr.id === event.targetId);
+      if (d) {
+        const hp = Math.max(0, Math.round(event.amount ?? 0));
+        d.barricadeHp = hp;
+        d.barricadeLevel = hp > 110 ? 2 : hp > 0 ? 1 : 0;
+        d.maxBarricadeHp = d.barricadeLevel === 2 ? 175 : 110;
+        if (hp > 0) {
+          this.spawnParticles(d.x + d.w * 0.5, d.y + d.h * 0.5, d.floor, 8, 'wood', '#b45309', 100);
+        }
+      }
+    } else if (event.kind === 'breaker_toggle' && event.targetId) {
+      const br = this.map.breakers.find((b) => b.id === event.targetId);
+      if (br) {
+        br.powered = Boolean(event.amount);
+        this.showBanner(br.powered ? `Luz · ${br.sector}` : `Apagón · ${br.sector}`, 1.8);
+      }
+    } else if (event.kind === 'player_died' && event.targetId) {
+      this.markRemotePlayerDead(event.targetId);
+    } else if (event.kind === 'melee_swing') {
+      const actor = fromId ? this.remotePlayers.get(fromId) : undefined;
+      if (actor) {
+        const dur = event.weapon === 'machete' ? 0.18 : 0.22;
+        actor.swinging = true;
+        actor.swingDuration = dur;
+        actor.swingTimer = dur;
+        actor.swingDir = event.facing ?? actor.facing;
+      }
+      if (event.x !== undefined && event.y !== undefined && dist(this.player.x, this.player.y, event.x, event.y) < 700) {
+        this.audio.playBatSwing();
+      }
+    } else if (event.kind === 'weapon_fire') {
+      const fx = event.x ?? 0;
+      const fy = event.y ?? 0;
+      const facing = event.facing ?? 0;
+      const fl: FloorLevel = event.floor ?? 0;
+      const wpn = event.weapon ?? 'pistol';
+      const near = dist(this.player.x, this.player.y, fx, fy) < 1100;
+      if (wpn === 'shotgun') {
+        if (near) this.audio.playShotgunBlast();
+        for (const off of [-0.16, -0.08, 0, 0.08, 0.16]) {
+          const ang = facing + off;
+          this.projectiles.push({
+            active: true,
+            floor: fl,
+            x: fx,
+            y: fy,
+            prevX: fx,
+            prevY: fy,
+            vx: Math.cos(ang) * 1100,
+            vy: Math.sin(ang) * 1100,
+            life: 0.45,
+            damage: 0,
+            fromOwner: 'remote',
+          });
+        }
+        this.spawnParticles(fx, fy, fl, 10, 'spark', '#fb923c', 200);
+      } else if (wpn === 'crossbow') {
+        if (near) this.audio.playBatSwing();
+        this.projectiles.push({
+          active: true,
+          floor: fl,
+          x: fx,
+          y: fy,
+          prevX: fx,
+          prevY: fy,
+          vx: Math.cos(facing) * 1320,
+          vy: Math.sin(facing) * 1320,
+          life: 0.85,
+          damage: 0,
+          fromOwner: 'remote',
+          isBolt: true,
+        });
+        this.spawnParticles(fx, fy, fl, 4, 'spark', '#e2e8f0', 120);
+      } else {
+        if (near) this.audio.playGunshot();
+        const speed = wpn === 'rifle' ? 1480 : 1240;
+        this.projectiles.push({
+          active: true,
+          floor: fl,
+          x: fx,
+          y: fy,
+          prevX: fx,
+          prevY: fy,
+          vx: Math.cos(facing) * speed,
+          vy: Math.sin(facing) * speed,
+          life: wpn === 'rifle' ? 0.78 : 0.68,
+          damage: 0,
+          fromOwner: 'remote',
+        });
+        this.spawnParticles(fx, fy, fl, 6, 'spark', '#fbbf24', 180);
+      }
+      this.emitNoise(fx, fy, fl, wpn === 'crossbow' ? 130 : 780, wpn === 'crossbow' ? 'player' : 'gunshot');
+    } else if (event.kind === 'destello_used') {
+      const dx = event.x ?? this.player.x;
+      const dy = event.y ?? this.player.y;
+      const fl: FloorLevel = event.floor ?? 0;
+      launchDestello(
+        { ...this.player, hasFlash: true, flashCharges: 1 },
+        this.killers,
+        this.superBoss
+      );
+      this.player.enemyBlindTimer = 10;
+      this.destelloFlash = 1.0;
+      this.destelloSkyFlareTimer = 1.65;
+      this.destelloFlareOrigin = { x: dx, y: dy };
+      this.trauma = Math.min(1, this.trauma + 0.25);
+      this.audio.playDestello();
+      this.spawnParticles(dx, dy, fl, 24, 'spark', '#f8fafc', 230);
+      const who = event.playerName ? `${event.playerName.toUpperCase()} LANZÓ ` : '';
+      this.showBanner(`${who}DESTELLO · ENEMIGOS CEGADOS 10s`, 3.0);
+      this.pushHudSnapshot(true);
+    } else if (event.kind === 'item_used') {
+      const ix = event.x ?? this.player.x;
+      const iy = event.y ?? this.player.y;
+      const fl: FloorLevel = event.floor ?? 0;
+      if (event.itemKind === 'map_light') {
+        this.player.mapLightTime = Math.max(this.player.mapLightTime, 25);
+        this.audio.playPowerToggle(true);
+        const who = event.playerName ? `${event.playerName.toUpperCase()} ACTIVÓ ` : '';
+        this.showBanner(`${who}BENGALA · MAPA ILUMINADO`, 2.6);
+        this.pushHudSnapshot(true);
+      } else if (event.itemKind === 'medkit') {
+        this.spawnParticles(ix, iy, fl, 12, 'spark', '#4ade80', 140);
+      }
+    } else if (event.kind === 'wall_breach' && event.targetId && event.x !== undefined && event.y !== undefined) {
+      const fl: FloorLevel = event.floor ?? 0;
+      const wallObj = this.map.walls.find((w) => w.id === event.targetId);
+      if (carveWallBreach(this.map.walls, event.targetId, event.x, event.y, 80)) {
+        unblockNavGridAt(this.navGrid, event.x, event.y, 92);
+      }
+      if (wallObj) {
+        this.wallBreaches.push(createWallBreach(wallObj, event.x, event.y, 120, 0, this.realTime));
+        if (this.wallBreaches.length > 44) this.wallBreaches.shift();
+      }
+      this.audio.playWallBreach();
+      const dToBreach = dist(this.camX, this.camY, event.x, event.y);
+      if (dToBreach < 1500) {
+        this.trauma = Math.min(1, this.trauma + clamp((1 - dToBreach / 1500) * 0.8, 0.15, 0.8));
+      }
+      this.spawnParticles(event.x, event.y, fl, 24, 'wood', '#94a3b8', 220);
+      this.showBanner('EL GIGANTE DERRIBÓ UNA PARED', 2.4);
+    } else if (event.kind === 'boss_stomp' && event.x !== undefined && event.y !== undefined) {
+      const d = dist(this.camX, this.camY, event.x, event.y);
+      if (d < 1550) {
+        const localTremor = clamp((1 - d / 1550) * Math.max(0.25, event.amount ?? 0.65), 0.08, 0.72);
+        this.audio.playGiantStomp(localTremor);
+        this.trauma = Math.min(1, this.trauma + localTremor * 0.34);
+      }
+    }
+  }
+
+  public upsertRemotePlayer(state: RemotePlayerSync): void {
+    if (!state.id || state.id === this.coopLocalId) return;
+    const existing = this.remotePlayers.get(state.id);
+    if (!existing) {
+      this.remotePlayers.set(state.id, {
+        ...state,
+        targetX: state.x,
+        targetY: state.y,
+        targetFacing: state.facing,
+      });
+    } else {
+      existing.name = state.name;
+      existing.skinId = state.skinId;
+      existing.targetX = state.x;
+      existing.targetY = state.y;
+      existing.targetFacing = state.facing;
+      existing.floor = state.floor;
+      existing.hp = state.hp;
+      existing.maxHp = state.maxHp;
+      existing.flashlightOn = state.flashlightOn;
+      existing.sprinting = state.sprinting;
+      existing.inVent = state.inVent;
+      existing.hiding = state.hiding;
+      existing.weapon = state.weapon;
+      existing.swingDuration = state.swingDuration ?? (state.weapon === 'machete' ? 0.18 : 0.22);
+      if (state.swingDir !== undefined) existing.swingDir = state.swingDir;
+      if (state.swinging && !(existing.swingTimer && existing.swingTimer > 0)) {
+        existing.swingTimer = existing.swingDuration;
+      }
+      existing.swinging = Boolean(state.swinging || (existing.swingTimer && existing.swingTimer > 0));
+      existing.muzzleFlash = Boolean(state.muzzleFlash);
+      existing.paused = Boolean(state.paused);
+      existing.alive = state.alive;
+      existing.walkCycle = state.walkCycle ?? existing.walkCycle ?? 0;
+    }
+  }
+
+  public removeRemotePlayer(id: string): void {
+    this.remotePlayers.delete(id);
+  }
+
+  public getLocalPlayerSyncState(): RemotePlayerSync {
+    return {
+      id: this.coopLocalId,
+      name: this.coopLocalName,
+      skinId: this.globalConfig.skinId,
+      x: Math.round(this.player.x * 10) / 10,
+      y: Math.round(this.player.y * 10) / 10,
+      facing: Math.round(this.player.facing * 100) / 100,
+      floor: this.player.floor,
+      hp: Math.round(this.player.hp),
+      maxHp: this.player.maxHp,
+      flashlightOn: this.player.flashlightOn,
+      sprinting: this.player.sprinting,
+      inVent: this.player.inVent,
+      hiding: this.player.hidingSpotId !== null,
+      weapon: this.player.equippedWeapon,
+      swinging: this.player.meleeSwingTimer > 0,
+      swingDir: Math.round(this.player.meleeSwingDir * 100) / 100,
+      swingDuration: this.player.equippedWeapon === 'machete' ? 0.18 : 0.22,
+      muzzleFlash: this.player.muzzleFlashTimer > 0,
+      paused: this.mode === 'paused',
+      alive:
+        (this.mode === 'playing' || this.mode === 'paused') &&
+        !this.spectating &&
+        this.deathDelayTimer <= 0 &&
+        this.player.hp > 0,
+      walkCycle: Math.round(this.player.walkCycle * 100) / 100,
+    };
+  }
+
+  public getHostWorldSnapshot(): WorldSnapshotPayload {
+    return {
+      survivedSeconds: Math.round(this.survivedSeconds * 10) / 10,
+      killers: this.killers.map((k) => ({
+        id: k.id,
+        x: Math.round(k.x),
+        y: Math.round(k.y),
+        facing: Math.round(k.facing * 100) / 100,
+        floor: k.floor,
+        hp: Math.round(k.hp),
+        state: k.state,
+        inVent: k.inVent,
+      })),
+      superBoss: {
+        active: this.superBoss.active,
+        warningActive: this.superBoss.warningActive,
+        x: Math.round(this.superBoss.x),
+        y: Math.round(this.superBoss.y),
+        facing: Math.round(this.superBoss.facing * 100) / 100,
+        floor: this.superBoss.floor,
+        countdown: Math.round(this.superBoss.nextSpawnIn),
+      },
+    };
+  }
+
+  public applyServerWorldSnapshot(snap: WorldSnapshotPayload): void {
+    if (!this.coopActive) return;
+    this.survivedSeconds = snap.survivedSeconds;
+    if (snap.totalKillersCount !== undefined) {
+      this.coopTotalKillersCount = snap.totalKillersCount;
+    } else {
+      this.coopTotalKillersCount = snap.killers.length;
+    }
+
+    const byId = new Map(snap.killers.map((k) => [k.id, k]));
+    const existingIds = new Set<string>();
+    for (let i = this.killers.length - 1; i >= 0; i--) {
+      const k = this.killers[i];
+      const s = byId.get(k.id);
+      if (!s) {
+        this.killers.splice(i, 1);
+        this.killerTargets.delete(k.id);
+        continue;
+      }
+      existingIds.add(k.id);
+      if (Math.hypot(s.x - k.x, s.y - k.y) > 280) {
+        k.x = s.x;
+        k.y = s.y;
+        k.facing = s.facing;
+      }
+      this.killerTargets.set(k.id, {
+        x: s.x,
+        y: s.y,
+        vx: s.vx ?? 0,
+        vy: s.vy ?? 0,
+        facing: s.facing,
+      });
+      k.vx = s.vx ?? 0;
+      k.vy = s.vy ?? 0;
+      k.floor = s.floor;
+      k.hp = s.hp;
+      if (s.maxHp) k.maxHp = s.maxHp;
+      k.state = s.state as typeof k.state;
+      k.inVent = Boolean(s.inVent);
+    }
+
+    // Add newly spawned or newly-in-AoI killers from the authoritative server snapshot
+    for (const s of snap.killers) {
+      if (existingIds.has(s.id)) continue;
+      const spawned: Killer = {
+        id: s.id,
+        name: s.name ?? 'Asesino',
+        archetype: s.archetype ?? 'acechador',
+        category: s.category ?? 'killer',
+        floor: s.floor,
+        x: s.x,
+        y: s.y,
+        vx: s.vx ?? 0,
+        vy: s.vy ?? 0,
+        radius: s.radius ?? 14.5,
+        facing: s.facing,
+        hp: s.hp,
+        maxHp: s.maxHp ?? Math.max(100, s.hp),
+        walkCycle: 0,
+        baseSpeed: 118,
+        chaseSpeed: 196,
+        visionRange: 380,
+        visionHalfAngle: 0.72,
+        hearingMultiplier: 1,
+        state: s.state as Killer['state'],
+        stateTimer: 0,
+        stunTimer: 0,
+        downedTimer: 0,
+        patrolPoints: [{ x: s.x, y: s.y }],
+        patrolIndex: 0,
+        targetPos: null,
+        targetDoorId: null,
+        targetBreakerId: null,
+        attackCooldown: 0,
+        spellCooldown: 0,
+        sabotageCooldown: 0,
+        stairCooldown: 0,
+        windupProgress: 0,
+        hitFlash: 0,
+        hasAttackToken: false,
+        stuckTimer: 0,
+        lastPos: { x: s.x, y: s.y },
+        alertSirenCooldown: 0,
+        pathWaypoints: [],
+        pathRecalcTimer: 0,
+        inVent: Boolean(s.inVent),
+        activeVentId: null,
+        ownsCarId: null,
+        downedByCar: false,
+        downedReviveTimer: 0,
+        memory: {
+          lastSeenPos: null,
+          lastSeenFloor: 0,
+          lastSeenAge: 99,
+          lastHeardPos: null,
+          lastHeardFloor: 0,
+          lastHeardAge: 99,
+          knownBarricadeIds: [],
+          checkedShelters: [],
+          aggressionBoost: 1,
+          sawPlayerHideSpotId: null,
+        },
+      };
+      this.killers.push(spawned);
+      this.killerTargets.set(s.id, {
+        x: s.x,
+        y: s.y,
+        vx: s.vx ?? 0,
+        vy: s.vy ?? 0,
+        facing: s.facing,
+      });
+    }
+
+    const wasBossActive = this.superBoss.active;
+    const wasBossWarn = this.superBoss.warningActive;
+    this.superBoss.active = snap.superBoss.active;
+    this.superBoss.warningActive = snap.superBoss.warningActive;
+    if (!wasBossActive || Math.hypot(snap.superBoss.x - this.superBoss.x, snap.superBoss.y - this.superBoss.y) > 280) {
+      this.superBoss.x = snap.superBoss.x;
+      this.superBoss.y = snap.superBoss.y;
+      this.superBoss.facing = snap.superBoss.facing;
+    }
+    this.bossTarget = snap.superBoss.active
+      ? {
+          x: snap.superBoss.x,
+          y: snap.superBoss.y,
+          vx: snap.superBoss.vx ?? 0,
+          vy: snap.superBoss.vy ?? 0,
+          facing: snap.superBoss.facing,
+        }
+      : null;
+    this.superBoss.floor = snap.superBoss.floor;
+    this.superBoss.nextSpawnIn = snap.superBoss.countdown;
+
+    if (!wasBossWarn && snap.superBoss.warningActive) {
+      this.superBossAlert =
+        this.superBoss.kind === 'gigante'
+          ? 'EL GIGANTE SE APROXIMA'
+          : this.superBoss.kind === 'camioneta'
+            ? 'LA CAMIONETA SE APROXIMA'
+            : 'EL CHAMÁN SE APROXIMA';
+      this.superBossAlertTimer = 14;
+      this.audio.playPurgeSiren();
+    } else if (!wasBossActive && snap.superBoss.active) {
+      this.superBossAlert = this.superBoss.name.toUpperCase();
+      this.superBossAlertTimer = 45;
+      if (this.superBoss.kind === 'chaman') this.audio.playShamanCurse();
+      else this.audio.playGiantStomp(0.85);
+    } else if (wasBossActive && !snap.superBoss.active) {
+      this.superBossAlert = null;
+      this.superBossAlertTimer = 0;
+    }
+
+    if (snap.spells) {
+      this.spells = snap.spells.map((s) => ({
+        active: true,
+        floor: s.floor,
+        x: s.x,
+        y: s.y,
+        vx: s.vx,
+        vy: s.vy,
+        radius: s.radius,
+        life: 1.5,
+        damage: 0,
+        appliesCurse: s.appliesCurse,
+        color: s.color,
+        casterName: s.casterName,
+      }));
+    }
+
+    if (snap.projectiles) {
+      const localOnly = this.projectiles.filter((p) => p.fromOwner !== 'remote');
+      const serverRemotes = snap.projectiles
+        .filter((sp) => !sp.ownerId || sp.ownerId !== this.coopLocalId)
+        .map((sp) => ({
+          active: true,
+          floor: sp.floor,
+          x: sp.x,
+          y: sp.y,
+          prevX: sp.prevX,
+          prevY: sp.prevY,
+          vx: sp.vx,
+          vy: sp.vy,
+          life: 0.35,
+          damage: 0,
+          fromOwner: 'remote' as const,
+          isBolt: sp.isBolt,
+        }));
+      this.projectiles = [...localOnly, ...serverRemotes];
+    }
+
+    if (snap.fx) {
+      if (snap.fx.enemyBlindTimer > this.player.enemyBlindTimer) {
+        this.player.enemyBlindTimer = snap.fx.enemyBlindTimer;
+      }
+      if (snap.fx.mapLightTimer > this.player.mapLightTime) {
+        this.player.mapLightTime = snap.fx.mapLightTimer;
+      }
+      if (snap.fx.destelloFlareTimer > 0 && this.destelloSkyFlareTimer <= 0.1) {
+        this.destelloSkyFlareTimer = snap.fx.destelloFlareTimer;
+        this.destelloFlareOrigin = { x: snap.fx.destelloX, y: snap.fx.destelloY };
+        this.destelloFlash = Math.max(this.destelloFlash, 0.85);
+      }
+    }
+
+    if (snap.matchTwistId) {
+      this.matchTwist = MATCH_TWISTS.find((m) => m.id === snap.matchTwistId) ?? this.matchTwist;
+    }
+
+    if (snap.activeChaosEvent !== undefined && this.chaosDirector) {
+      const prevEv = this.chaosDirector.activeEvent;
+      const nextEv = snap.activeChaosEvent;
+      this.chaosDirector.activeEvent = nextEv;
+      if (nextEv && nextEv.id !== prevEv?.id) {
+        this.showBanner(nextEv.title.toUpperCase(), 3.4);
+        if (nextEv.id === 'blood_frenzy' || nextEv.id === 'decoy_siren') {
+          this.audio.playPurgeSiren();
+          if (nextEv.id === 'decoy_siren' && nextEv.x !== undefined && nextEv.y !== undefined) {
+            this.emitNoise(nextEv.x, nextEv.y, 0, 2000, 'siren');
+          }
+        } else if (nextEv.id === 'radar_jam') {
+          this.audio.playCctvStatic();
+        } else if (nextEv.id === 'light_surge') {
+          this.audio.playPowerToggle(true);
+        } else {
+          this.audio.playFactoryAlert();
+        }
+        this.pushHudSnapshot(true);
+      } else if (!nextEv && prevEv) {
+        this.pushHudSnapshot(true);
+      }
+    }
+
+    if (snap.supplyDrops) {
+      const prevIds = new Set(this.supplyDrops.map((d) => d.id));
+      for (const d of snap.supplyDrops) {
+        if (!prevIds.has(d.id)) {
+          this.emitNoise(d.x, d.y, 0, 1400, 'escape_alarm');
+          this.spawnParticles(d.x, d.y, 0, 24, 'spark', '#f59e0b', 180);
+        }
+      }
+      this.supplyDrops = snap.supplyDrops;
+    }
+
+    if (snap.doorways) {
+      const doorMap = new Map(snap.doorways.map((d) => [d.id, d]));
+      for (const d of this.map.doorways) {
+        const sd = doorMap.get(d.id);
+        if (!sd) continue;
+        d.barricadeHp = sd.barricadeHp;
+        d.maxBarricadeHp = sd.maxBarricadeHp;
+        d.barricadeLevel = sd.barricadeLevel;
+      }
+    }
+
+    if (snap.breakers) {
+      const brMap = new Map(snap.breakers.map((b) => [b.id, b]));
+      for (const b of this.map.breakers) {
+        const sb = brMap.get(b.id);
+        if (sb) b.powered = sb.powered;
+      }
+    }
+
+    if (snap.collectedPickupIds) {
+      const collectedSet = new Set(snap.collectedPickupIds);
+      for (const pk of this.map.pickups) {
+        const nowCollected = collectedSet.has(pk.id);
+        if (nowCollected && !pk.collected) {
+          pk.collected = true;
+          pk.respawnTimer = 0;
+          if (pk.kind === 'escape_part') {
+            collectEscapePart(this.player, pk.partId ?? pk.id);
+          } else if (pk.kind === 'code_note') {
+            this.player.hasCodeNote = true;
+            this.player.discoveredCode = this.map.securityCode;
+          } else if (pk.kind === 'car_key' && pk.carId && !this.player.carKeyIds.includes(pk.carId)) {
+            this.player.carKeyIds.push(pk.carId);
+          }
+        }
+      }
+    }
+
+    if (snap.solvedPuzzleIds) {
+      const solvedSet = new Set(snap.solvedPuzzleIds);
+      for (const pz of this.map.puzzles) {
+        if (solvedSet.has(pz.id) && !pz.solved) {
+          pz.solved = true;
+          this.puzzlesSolved++;
+          if (pz.kind === 'circuits') this.player.hasCircuitsSolved = true;
+          else if (pz.kind === 'keypad') this.player.hasKeypadSolved = true;
+          else if (pz.kind === 'wires') this.player.hasWiresSolved = true;
+          else if (pz.kind === 'sequence') this.player.hasSequenceSolved = true;
+          else if (pz.kind === 'frequency') this.player.hasFrequencySolved = true;
+        }
+      }
+    }
+  }
+
+  public applyServerPlayerDamaged(dmg: PlayerDamagedPayload): void {
+    if (!this.coopActive || this.deathDelayTimer > 0 || isPlayerSafelyHidden(this.player)) return;
+    if (this.player.inVent && dmg.kind !== 'curse') {
+      this.player.inVent = false;
+      this.player.activeVentId = null;
+    }
+    this.player.hp = Math.max(0, this.player.hp - dmg.damage);
+    this.player.invulnTimer = dmg.kind === 'boss' ? 1.1 : 0.85;
+    this.player.hitFlash = dmg.kind === 'boss' ? 0.6 : 0.45;
+    if (dmg.knockX || dmg.knockY) {
+      this.player.vx += dmg.knockX ?? 0;
+      this.player.vy += dmg.knockY ?? 0;
+    }
+    if (dmg.weakened) {
+      this.player.weakenedTimer = Math.max(this.player.weakenedTimer, 10);
+      this.player.hp = Math.min(45, Math.max(18, this.player.hp));
+    }
+    if (dmg.cursed) {
+      this.player.cursedTimer = Math.max(this.player.cursedTimer, 14);
+      this.player.stamina = Math.max(0, this.player.stamina - 35);
+      this.audio.playShamanCurse();
+    }
+    this.cctvOpen = false;
+    this.inventoryOpen = false;
+    this.closePuzzle();
+    this.trauma = Math.min(1, this.trauma + (dmg.kind === 'boss' ? 1 : 0.72));
+    this.audio.playPlayerHit();
+    this.spawnParticles(this.player.x, this.player.y, this.player.floor, 18, 'blood', '#b91c1c', 185);
+    this.addBloodDecal(this.player.x, this.player.y, this.player.floor, 16);
+
+    if (dmg.killed || this.player.hp <= 0) {
+      this.player.hp = 0;
+      this.deathDelayTimer = 0.6;
+      this.pendingDeathCause = dmg.cause;
+      this.showBanner(`CAÍSTE ANTE ${dmg.cause.toUpperCase()}`, 2.2);
+    } else if (dmg.kind === 'boss') {
+      this.showBanner(`Herido · ${dmg.hitNumber ?? 1}/2`, 2.2);
+    } else {
+      this.showBanner(`-${dmg.damage} PV · ${dmg.cause.toUpperCase()}`, 1.8);
+    }
+    this.pushHudSnapshot(true);
   }
 
   public startNewGame(
@@ -942,7 +1785,7 @@ export class PurgeGameEngine {
   }
 
   public triggerFlashlightToggle(): void {
-    if (this.mode !== 'playing' || this.player.hidingSpotId) return;
+    if (this.mode !== 'playing' || this.spectating || this.player.hidingSpotId) return;
     this.audio.unlock();
     if (this.player.battery <= 0.5) {
       this.player.flashlightOn = false;
@@ -955,7 +1798,7 @@ export class PurgeGameEngine {
   }
 
   public selectWeapon(w: WeaponKind): void {
-    if (this.mode !== 'playing' || this.cctvOpen) return;
+    if (this.mode !== 'playing' || this.spectating || this.cctvOpen) return;
     this.audio.unlock();
     const res = selectWeaponSlot(this.player, w);
     if (res.switched) {
@@ -970,6 +1813,7 @@ export class PurgeGameEngine {
   public triggerReload(): void {
     if (
       this.mode !== 'playing' ||
+      this.spectating ||
       this.cctvOpen ||
       this.activePuzzleId !== null ||
       this.inventoryOpen ||
@@ -1004,7 +1848,7 @@ export class PurgeGameEngine {
   }
 
   public cycleWeapon(step: 1 | -1 = 1): void {
-    if (this.mode !== 'playing' || this.cctvOpen || this.activePuzzleId !== null || this.inventoryOpen) return;
+    if (this.mode !== 'playing' || this.spectating || this.cctvOpen || this.activePuzzleId !== null || this.inventoryOpen) return;
     this.audio.unlock();
     const available: WeaponKind[] = [];
     if (this.player.hasBat && this.player.batUses > 0) available.push('bat');
@@ -1028,6 +1872,7 @@ export class PurgeGameEngine {
   public triggerAttack(): void {
     if (
       this.mode !== 'playing' ||
+      this.spectating ||
       this.cctvOpen ||
       this.activePuzzleId !== null ||
       this.inventoryOpen ||
@@ -1085,6 +1930,16 @@ export class PurgeGameEngine {
       this.player.stamina = Math.max(0, this.player.stamina - staminaCost);
       this.audio.playBatSwing();
       this.emitNoise(this.player.x, this.player.y, this.player.floor, isAxe ? 225 : isMachete ? 165 : 190, 'player');
+      if (this.coopActive) {
+        this.callbacks.onCoopWorldEvent?.({
+          kind: 'melee_swing',
+          x: Math.round(this.player.x),
+          y: Math.round(this.player.y),
+          facing: Math.round(this.player.facing * 100) / 100,
+          floor: this.player.floor,
+          weapon: meleeKind,
+        });
+      }
 
       const reach = isMachete ? 104 : isAxe ? 96 : 88;
       const arcHalf = isMachete ? 1.48 : 1.24;
@@ -1116,6 +1971,9 @@ export class PurgeGameEngine {
             const knockY = Math.sin(angToKiller) * knock;
             const res = applyDamageToKiller(k, dmg, knockX, knockY, stun);
             hitAny = true;
+            if (this.coopActive) {
+              this.callbacks.onCoopWorldEvent?.({ kind: 'killer_hit', targetId: k.id, amount: dmg });
+            }
             this.spawnParticles(k.x, k.y, k.floor, isAxe ? 22 : isMachete ? 18 : 15, 'blood', '#b91c1c', 195);
             this.addBloodDecal(k.x, k.y, k.floor, 15 + Math.random() * 9);
             if (res.killed) {
@@ -1233,6 +2091,16 @@ export class PurgeGameEngine {
       });
 
       this.spawnParticles(muzzleX, muzzleY, this.player.floor, 6, 'spark', '#fbbf24', 180);
+      if (this.coopActive) {
+        this.callbacks.onCoopWorldEvent?.({
+          kind: 'weapon_fire',
+          x: Math.round(muzzleX),
+          y: Math.round(muzzleY),
+          facing: Math.round(this.player.facing * 100) / 100,
+          floor: this.player.floor,
+          weapon: 'pistol',
+        });
+      }
       this.player.vx -= Math.cos(this.player.facing) * 42;
       this.player.vy -= Math.sin(this.player.facing) * 42;
       this.pushHudSnapshot(true);
@@ -1282,6 +2150,16 @@ export class PurgeGameEngine {
       }
 
       this.spawnParticles(muzzleX, muzzleY, this.player.floor, 12, 'spark', '#fb923c', 220);
+      if (this.coopActive) {
+        this.callbacks.onCoopWorldEvent?.({
+          kind: 'weapon_fire',
+          x: Math.round(muzzleX),
+          y: Math.round(muzzleY),
+          facing: Math.round(this.player.facing * 100) / 100,
+          floor: this.player.floor,
+          weapon: 'shotgun',
+        });
+      }
       this.player.vx -= Math.cos(this.player.facing) * 90;
       this.player.vy -= Math.sin(this.player.facing) * 90;
       this.pushHudSnapshot(true);
@@ -1329,6 +2207,16 @@ export class PurgeGameEngine {
       });
 
       this.spawnParticles(muzzleX, muzzleY, this.player.floor, 7, 'spark', '#fde047', 210);
+      if (this.coopActive) {
+        this.callbacks.onCoopWorldEvent?.({
+          kind: 'weapon_fire',
+          x: Math.round(muzzleX),
+          y: Math.round(muzzleY),
+          facing: Math.round(ang * 100) / 100,
+          floor: this.player.floor,
+          weapon: 'rifle',
+        });
+      }
       this.player.vx -= Math.cos(this.player.facing) * 32;
       this.player.vy -= Math.sin(this.player.facing) * 32;
       this.pushHudSnapshot(true);
@@ -1375,6 +2263,16 @@ export class PurgeGameEngine {
       });
 
       this.spawnParticles(muzzleX, muzzleY, this.player.floor, 4, 'spark', '#e2e8f0', 120);
+      if (this.coopActive) {
+        this.callbacks.onCoopWorldEvent?.({
+          kind: 'weapon_fire',
+          x: Math.round(muzzleX),
+          y: Math.round(muzzleY),
+          facing: Math.round(this.player.facing * 100) / 100,
+          floor: this.player.floor,
+          weapon: 'crossbow',
+        });
+      }
       this.pushHudSnapshot(true);
     } else if (this.player.equippedWeapon === 'flash') {
       if (this.player.flashCharges <= 0) {
@@ -1392,6 +2290,15 @@ export class PurgeGameEngine {
         this.audio.playDestello();
         this.emitNoise(this.player.x, this.player.y, this.player.floor, 950, 'gunshot');
         this.spawnParticles(this.player.x, this.player.y, this.player.floor, 26, 'spark', '#f8fafc', 230);
+        if (this.coopActive) {
+          this.callbacks.onCoopWorldEvent?.({
+            kind: 'destello_used',
+            x: Math.round(this.player.x),
+            y: Math.round(this.player.y),
+            floor: this.player.floor,
+            playerName: this.coopLocalName,
+          });
+        }
         this.showBanner('DESTELLO AL CIELO · ENEMIGOS CEGADOS 10s', 3.0);
         this.pushHudSnapshot(true);
       }
@@ -1401,6 +2308,14 @@ export class PurgeGameEngine {
   private handleKillerEliminated(index: number, k: Killer): void {
     this.killers.splice(index, 1);
     this.killersEliminated++;
+    if (this.coopActive) {
+      this.callbacks.onCoopWorldEvent?.({
+        kind: 'killer_killed',
+        targetId: k.id,
+        x: Math.round(k.x),
+        y: Math.round(k.y),
+      });
+    }
     this.addBloodDecal(k.x, k.y, k.floor, 22);
     this.spawnParticles(k.x, k.y, k.floor, 22, 'blood', '#991b1b', 200);
     // During Blood Frenzy chaos event, defeated killers drop bonus supplies!
@@ -1455,7 +2370,7 @@ export class PurgeGameEngine {
   }
 
   public triggerCctvToggle(): void {
-    if (this.mode !== 'playing') return;
+    if (this.mode !== 'playing' || this.spectating) return;
     this.audio.unlock();
 
     if (this.cctvOpen) {
@@ -1530,7 +2445,7 @@ export class PurgeGameEngine {
   }
 
   public triggerInteract(): void {
-    if (this.mode !== 'playing' || this.cctvOpen) return;
+    if (this.mode !== 'playing' || this.spectating || this.cctvOpen) return;
     this.audio.unlock();
     this.executeInteract(true);
   }
@@ -1600,6 +2515,9 @@ export class PurgeGameEngine {
     }
     node.solved = true;
     this.puzzlesSolved++;
+    if (this.coopActive) {
+      this.callbacks.onCoopWorldEvent?.({ kind: 'puzzle_solved', targetId: nodeId });
+    }
     if (node.kind === 'circuits') {
       this.player.hasCircuitsSolved = true;
       this.showBanner('Circuitos restaurados', 2.4);
@@ -1756,7 +2674,9 @@ export class PurgeGameEngine {
       cctvSignalQuality: Math.round(this.cctvSignalQuality),
       cameraTerminals: this.map.cameraTerminals.length,
       stairsCount: this.map.stairs.length,
-      activeKillers: this.killers.length,
+      activeKillers: this.coopActive
+        ? Math.max(this.killers.length, this.coopTotalKillersCount)
+        : this.killers.length,
       maxKillers: getMaxKillersForMap(this.mapId),
       survivedSeconds: Math.round(this.survivedSeconds * 10) / 10,
       killers: this.killers.map((k) => ({
@@ -1769,6 +2689,36 @@ export class PurgeGameEngine {
         x: Math.round(k.x),
         y: Math.round(k.y),
       })),
+      coopActive: this.coopActive,
+      coopPlayerCount: this.coopPlayerCount,
+      remotePlayerCount: this.remotePlayers.size,
+      remotePlayers: Array.from(this.remotePlayers.values()).map((rp) => ({
+        id: rp.id,
+        name: rp.name,
+        skinId: rp.skinId,
+        x: Math.round(rp.x),
+        y: Math.round(rp.y),
+        floor: rp.floor,
+        hp: rp.hp,
+        weapon: rp.weapon,
+        alive: rp.alive,
+      })),
+      barricadedDoorways: this.map.doorways
+        .filter((d) => d.barricadeHp > 0)
+        .map((d) => ({ id: d.id, hp: Math.round(d.barricadeHp), level: d.barricadeLevel })),
+      doorways: this.map.doorways
+        .filter((d) => d.floor === this.player.floor)
+        .map((d) => ({
+          id: d.id,
+          x: Math.round(d.x + d.w * 0.5),
+          y: Math.round(d.y + d.h * 0.5),
+          hp: Math.round(d.barricadeHp),
+        })),
+      collectedPickupIds: this.map.pickups.filter((pk) => pk.collected).map((pk) => pk.id),
+      pickups: this.map.pickups
+        .filter((pk) => !pk.collected)
+        .slice(0, 24)
+        .map((pk) => ({ id: pk.id, kind: pk.kind, x: Math.round(pk.x), y: Math.round(pk.y), floor: pk.floor })),
     };
   }
 
@@ -1850,7 +2800,8 @@ export class PurgeGameEngine {
       (typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches) ||
       (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0);
     this.isMobileDevice = coarse && Math.min(window.innerWidth, window.innerHeight) <= 900;
-    this.dpr = isAutomated ? 1 : this.isMobileDevice ? 0.85 : Math.min(window.devicePixelRatio || 1, 1.5);
+    this.dpr =
+      isAutomated || this.isMobileDevice ? 1 : Math.min(window.devicePixelRatio || 1, 1.5);
 
     this.canvas.width = Math.floor(this.viewW * this.dpr);
     this.canvas.height = Math.floor(this.viewH * this.dpr);
@@ -2311,7 +3262,95 @@ export class PurgeGameEngine {
       this.trauma = Math.max(0, this.trauma - dt * 1.4);
       this.updateParticles(dt);
       if (this.deathDelayTimer <= 0) {
+        if (this.coopActive) {
+          this.callbacks.onCoopWorldEvent?.({
+            kind: 'player_died',
+            targetId: this.coopLocalId,
+            cause: this.pendingDeathCause ?? 'Atrapado',
+            playerName: this.coopLocalName,
+          });
+          const aliveRemotes = this.getAliveRemotePlayers();
+          if (aliveRemotes.length > 0) {
+            this.spectating = true;
+            this.spectateTargetId = aliveRemotes[0].id;
+            this.player.hp = 0;
+            this.clearInputs();
+            this.inventoryOpen = false;
+            this.cctvOpen = false;
+            this.closePuzzle();
+            this.pushHudSnapshot(true);
+            return;
+          }
+        }
         this.finishRun('caught', null, this.pendingDeathCause ?? 'Atrapado');
+      }
+      return;
+    }
+
+    // Smoothly interpolate remote teammates, killers & super-boss at full frame rate
+    if (this.coopActive) {
+      const interp = Math.min(1, dt * 16);
+      for (const rp of this.remotePlayers.values()) {
+        rp.x = lerp(rp.x, rp.targetX, interp);
+        rp.y = lerp(rp.y, rp.targetY, interp);
+        rp.facing = lerpAngle(rp.facing, rp.targetFacing, interp);
+        if (rp.swingTimer && rp.swingTimer > 0) {
+          rp.swingTimer = Math.max(0, rp.swingTimer - dt);
+          rp.swinging = rp.swingTimer > 0;
+        }
+      }
+      for (const k of this.killers) {
+        const kt = this.killerTargets.get(k.id);
+        if (!kt) continue;
+        // Dead-reckoning prediction between server snapshots keeps movement silky-smooth under high RTT
+        kt.x += kt.vx * dt;
+        kt.y += kt.vy * dt;
+        k.x = lerp(k.x, kt.x, interp);
+        k.y = lerp(k.y, kt.y, interp);
+        k.facing = lerpAngle(k.facing, kt.facing, interp);
+        k.walkCycle += Math.hypot(kt.vx, kt.vy) * dt * 0.08;
+      }
+      if (this.superBoss.active && this.bossTarget) {
+        this.bossTarget.x += this.bossTarget.vx * dt;
+        this.bossTarget.y += this.bossTarget.vy * dt;
+        this.superBoss.x = lerp(this.superBoss.x, this.bossTarget.x, interp);
+        this.superBoss.y = lerp(this.superBoss.y, this.bossTarget.y, interp);
+        this.superBoss.facing = lerpAngle(this.superBoss.facing, this.bossTarget.facing, interp);
+        this.superBoss.walkCycle += Math.hypot(this.bossTarget.vx, this.bossTarget.vy) * dt * 0.06;
+      }
+    }
+
+    // Spectator Mode (when dead in Coop while teammates are still alive)
+    if (this.spectating) {
+      const spec = this.getSpectatedRemotePlayer();
+      if (!spec) {
+        this.spectating = false;
+        this.spectateTargetId = null;
+        this.finishRun('caught', null, this.pendingDeathCause ?? 'Equipo eliminado');
+        return;
+      }
+      this.survivedSeconds += dt;
+      if (this.destelloFlash > 0) this.destelloFlash = Math.max(0, this.destelloFlash - dt * 1.4);
+      if (this.destelloSkyFlareTimer > 0) this.destelloSkyFlareTimer = Math.max(0, this.destelloSkyFlareTimer - dt);
+      if (this.player.mapLightTime > 0) this.player.mapLightTime = Math.max(0, this.player.mapLightTime - dt);
+      if (this.player.enemyBlindTimer > 0) this.player.enemyBlindTimer = Math.max(0, this.player.enemyBlindTimer - dt);
+      this.updateProjectiles(dt);
+      this.updateParticles(dt);
+      for (let i = this.noiseRipples.length - 1; i >= 0; i--) {
+        const r = this.noiseRipples[i];
+        r.radius += (r.maxRadius * 2.1 + 140) * dt;
+        r.alpha -= dt * 1.35;
+        if (r.alpha <= 0 || r.radius >= r.maxRadius * 1.15) this.noiseRipples.splice(i, 1);
+      }
+      const targetCamX = clamp(spec.x, this.viewW * 0.3, this.map.width - this.viewW * 0.3);
+      const targetCamY = clamp(spec.y, this.viewH * 0.3, this.map.height - this.viewH * 0.3);
+      this.camX = lerp(this.camX, targetCamX, Math.min(1, 10 * dt));
+      this.camY = lerp(this.camY, targetCamY, Math.min(1, 10 * dt));
+      this.trauma = Math.max(0, this.trauma - dt * 1.45);
+      this.audio.setAmbientActive(true, 0.2);
+      this.audio.tickSoundtrack(dt, 0.2);
+      if (this.realTime - this.lastHudPush >= 0.25) {
+        this.pushHudSnapshot(false);
       }
       return;
     }
@@ -2373,42 +3412,44 @@ export class PurgeGameEngine {
       this.lightningFlash = Math.max(0, this.lightningFlash - dt * 2.8);
     }
 
-    // Unpredictable Match Director: mid-run dynamic events that shift the course of the match!
-    stepChaosDirector(
-      this.chaosDirector,
-      this.map,
-      this.player,
-      this.killers,
-      this.supplyDrops,
-      this.rng,
-      dt,
-      this.realTime,
-      {
-        onEventStart: (ev) => {
-          this.showBanner(ev.title.toUpperCase(), 3.4);
-          if (ev.id === 'blood_frenzy' || ev.id === 'decoy_siren') {
-            this.audio.playPurgeSiren();
-          } else if (ev.id === 'radar_jam') {
-            this.audio.playCctvStatic();
-          } else if (ev.id === 'light_surge') {
-            this.audio.playPowerToggle(true);
-          } else {
-            this.audio.playFactoryAlert();
-          }
-          this.pushHudSnapshot(true);
-        },
-        onEventEnd: () => {
-          this.pushHudSnapshot(true);
-        },
-        onSupplyDropSpawned: (drop) => {
-          this.emitNoise(drop.x, drop.y, 0, 1400, 'escape_alarm');
-          this.spawnParticles(drop.x, drop.y, 0, 24, 'spark', '#f59e0b', 180);
-        },
-        onDecoySiren: (sx, sy) => {
-          this.emitNoise(sx, sy, 0, 2000, 'siren');
-        },
-      }
-    );
+    // Unpredictable Match Director: mid-run dynamic events (server-authoritative in Online Coop!)
+    if (!this.coopActive) {
+      stepChaosDirector(
+        this.chaosDirector,
+        this.map,
+        this.player,
+        this.killers,
+        this.supplyDrops,
+        this.rng,
+        dt,
+        this.realTime,
+        {
+          onEventStart: (ev) => {
+            this.showBanner(ev.title.toUpperCase(), 3.4);
+            if (ev.id === 'blood_frenzy' || ev.id === 'decoy_siren') {
+              this.audio.playPurgeSiren();
+            } else if (ev.id === 'radar_jam') {
+              this.audio.playCctvStatic();
+            } else if (ev.id === 'light_surge') {
+              this.audio.playPowerToggle(true);
+            } else {
+              this.audio.playFactoryAlert();
+            }
+            this.pushHudSnapshot(true);
+          },
+          onEventEnd: () => {
+            this.pushHudSnapshot(true);
+          },
+          onSupplyDropSpawned: (drop) => {
+            this.emitNoise(drop.x, drop.y, 0, 1400, 'escape_alarm');
+            this.spawnParticles(drop.x, drop.y, 0, 24, 'spark', '#f59e0b', 180);
+          },
+          onDecoySiren: (sx, sy) => {
+            this.emitNoise(sx, sy, 0, 2000, 'siren');
+          },
+        }
+      );
+    }
 
     const activeChaosId = this.chaosDirector.activeEvent?.id ?? null;
     const dynamicVisionMult =
@@ -2536,7 +3577,9 @@ export class PurgeGameEngine {
 
     this.updatePlayer(dt, sectorPower);
     this.updateProjectiles(dt);
-    this.updateSpells(dt);
+    if (!this.coopActive) {
+      this.updateSpells(dt);
+    }
 
     stepPhysicsProps(
       this.map.props,
@@ -2584,6 +3627,9 @@ export class PurgeGameEngine {
       }
     }
 
+    // In Online Coop, the Bun server is the single source of truth for Super-Bosses,
+    // Killers, Spawner, and Spells (thin client frees CPU on mobile!).
+    if (!this.coopActive) {
     // Super-Boss Loop (El Gigante in Vecindario, El Chamán in Selva, El Loco de la Camioneta in Factoría!)
     updateSuperBoss(
       this.superBoss,
@@ -2968,6 +4014,7 @@ export class PurgeGameEngine {
         }
       },
     });
+    } // end if (!this.coopActive)
 
     // Update Noise Ripples
     for (let i = this.noiseRipples.length - 1; i >= 0; i--) {
@@ -3377,6 +4424,7 @@ export class PurgeGameEngine {
       let consumed = false;
       const projFromVent = Boolean(b.fromVent);
       if (
+        b.fromOwner !== 'remote' &&
         !(this.mapId === 'factoria' && projFromVent) &&
         this.superBoss.active &&
         this.superBoss.floor === b.floor &&
@@ -3387,7 +4435,7 @@ export class PurgeGameEngine {
         consumed = true;
       }
 
-      if (!consumed && !(this.mapId === 'factoria' && projFromVent)) {
+      if (!consumed && b.fromOwner !== 'remote' && !(this.mapId === 'factoria' && projFromVent)) {
         for (const c of this.companions) {
           if (!c.alive || !c.betrayed || c.floor !== b.floor) continue;
           if (segmentHitsCircle(b.prevX, b.prevY, b.x, b.y, c.x, c.y, c.radius + 4)) {
@@ -3400,18 +4448,20 @@ export class PurgeGameEngine {
         }
       }
 
-      if (!consumed) {
+      if (!consumed && b.fromOwner !== 'remote') {
         for (let ki = this.killers.length - 1; ki >= 0; ki--) {
           const k = this.killers[ki];
           if (!canPlayerDamageKiller(this.player, k, this.map, projFromVent)) continue;
           if (k.floor !== b.floor) continue;
           if (segmentHitsCircle(b.prevX, b.prevY, b.x, b.y, k.x, k.y, k.radius + 5)) {
-            const ang = Math.atan2(b.vy, b.vx);
-            const res = applyDamageToKiller(k, b.damage, Math.cos(ang) * 240, Math.sin(ang) * 240, 0.5);
             this.spawnParticles(k.x, k.y, k.floor, 16, 'blood', '#dc2626', 195);
             this.addBloodDecal(k.x, k.y, k.floor, 15 + Math.random() * 6);
-            if (res.killed) {
-              this.handleKillerEliminated(ki, k);
+            if (!this.coopActive) {
+              const ang = Math.atan2(b.vy, b.vx);
+              const res = applyDamageToKiller(k, b.damage, Math.cos(ang) * 240, Math.sin(ang) * 240, 0.5);
+              if (res.killed) {
+                this.handleKillerEliminated(ki, k);
+              }
             }
             consumed = true;
             break;
@@ -3513,7 +4563,15 @@ export class PurgeGameEngine {
     if (p.inVent || p.hidingSpotId !== null || p.drivingCarId !== null) return;
     for (const pk of this.map.pickups) {
       if (pk.collected) {
-        if (pk.kind === 'code_note' || pk.kind === 'tablet_cctv' || pk.kind === 'escape_part' || pk.kind === 'car_key') continue;
+        if (
+          this.coopActive ||
+          pk.kind === 'code_note' ||
+          pk.kind === 'tablet_cctv' ||
+          pk.kind === 'escape_part' ||
+          pk.kind === 'car_key'
+        ) {
+          continue;
+        }
         pk.respawnTimer -= dt;
         if (pk.respawnTimer <= 0) pk.collected = false;
         continue;
@@ -3522,6 +4580,7 @@ export class PurgeGameEngine {
       if (pk.floor !== p.floor) continue;
 
       if (dist(p.x, p.y, pk.x, pk.y) < p.radius + 24) {
+        const wasCollected = pk.collected;
         if (pk.kind === 'escape_part') {
           const res = collectEscapePart(p, pk.partId ?? pk.id);
           if (res.collectedNow) {
@@ -3699,6 +4758,12 @@ export class PurgeGameEngine {
           this.spawnParticles(pk.x, pk.y, pk.floor, 12, 'spark', '#facc15', 140);
           this.showBanner(pk.label ?? 'Llave de auto', 2.4);
           this.pushHudSnapshot(true);
+        }
+        if (this.coopActive && !wasCollected && pk.collected) {
+          this.callbacks.onCoopWorldEvent?.({
+            kind: 'pickup_taken',
+            targetId: pk.id,
+          });
         }
       }
     }
@@ -4313,6 +5378,12 @@ export class PurgeGameEngine {
       const drop = this.supplyDrops.find((d) => d.id === prompt.targetId && !d.collected);
       if (!drop) return;
       const res = collectSupplyDrop(drop, this.player, this.globalConfig.loot);
+      if (this.coopActive) {
+        this.callbacks.onCoopWorldEvent?.({
+          kind: 'supply_drop_taken',
+          targetId: drop.id,
+        });
+      }
       this.audio.playPickup();
       this.spawnParticles(drop.x, drop.y, 0, 20, 'spark', '#f59e0b', 160);
       this.showBanner(res.summary, 3.0);
@@ -4429,6 +5500,13 @@ export class PurgeGameEngine {
         this.emitNoise(b.x, b.y, 0, 320, 'breaker');
         this.showBanner(`Luz · ${b.sector}`, 1.8);
       }
+      if (this.coopActive) {
+        this.callbacks.onCoopWorldEvent?.({
+          kind: 'breaker_toggle',
+          targetId: b.id,
+          amount: b.powered ? 1 : 0,
+        });
+      }
       this.pushHudSnapshot(true);
       return;
     }
@@ -4455,6 +5533,13 @@ export class PurgeGameEngine {
         this.emitNoise(dcx, dcy, d.floor, 275, 'player');
       } else {
         this.showBanner('Sin tablas', 1.5);
+      }
+      if (this.coopActive) {
+        this.callbacks.onCoopWorldEvent?.({
+          kind: 'door_barricade',
+          targetId: d.id,
+          amount: d.barricadeHp,
+        });
       }
       this.pushHudSnapshot(true);
     }
@@ -4645,15 +5730,21 @@ export class PurgeGameEngine {
       })
       .filter((t): t is { points: { x: number; y: number }[] } => t !== null);
 
+    const spec = this.getSpectatedRemotePlayer();
+    const viewActorX = spec ? spec.x : this.player.x;
+    const viewActorY = spec ? spec.y : this.player.y;
+    const viewActorFacing = spec ? spec.facing : this.player.facing;
+    const viewActorFloor = spec ? spec.floor : this.player.floor;
+
     return {
       mapId: this.mapId,
       width: this.map.width,
       height: this.map.height,
-      playerX: this.player.x,
-      playerY: this.player.y,
-      playerFacing: this.player.facing,
-      playerFloor: this.player.floor,
-      playerSector: getSectorAt(this.player.x, this.player.y),
+      playerX: viewActorX,
+      playerY: viewActorY,
+      playerFacing: viewActorFacing,
+      playerFloor: viewActorFloor,
+      playerSector: getSectorAt(viewActorX, viewActorY),
       sectorPower,
       roads: this.map.roads,
       shelters: this.map.shelters.map((s) => ({
@@ -4797,7 +5888,7 @@ export class PurgeGameEngine {
   }
 
   private pushHudSnapshot(force: boolean): void {
-    const minInterval = this.isMobileDevice ? 0.32 : 0.2;
+    const minInterval = this.isMobileDevice ? 0.4 : 0.2;
     if (!force && this.realTime - this.lastHudPush < minInterval) return;
     this.lastHudPush = this.realTime;
 
@@ -4994,7 +6085,9 @@ export class PurgeGameEngine {
       canUseCctv: nearTerm !== null || tabletReady,
       poweredSectors,
       totalSectors: 4,
-      activeKillers: this.killers.length,
+      activeKillers: this.coopActive
+        ? Math.max(this.killers.length, this.coopTotalKillersCount)
+        : this.killers.length,
       maxKillers: getMaxKillersForMap(this.mapId),
       missions,
       proximityAlerts:
@@ -5019,6 +6112,9 @@ export class PurgeGameEngine {
         : null,
       minimap: this.buildMinimapSnapshot(sectorPower),
       sessionSeed: this.map.seed,
+      spectating: this.spectating,
+      spectateTargetName: this.getSpectatedRemotePlayer()?.name ?? null,
+      aliveTeammatesCount: this.getAliveRemotePlayers().length,
     });
   }
 
@@ -5038,7 +6134,8 @@ export class PurgeGameEngine {
       return;
     }
 
-    const activeFloor: FloorLevel = this.cctvOpen ? 0 : this.player.floor;
+    const spec = this.getSpectatedRemotePlayer();
+    const activeFloor: FloorLevel = this.cctvOpen ? 0 : spec ? spec.floor : this.player.floor;
 
     const shakeMag = this.trauma * this.trauma * 15;
     const shakeX = shakeMag > 0.1 ? (Math.random() * 2 - 1) * shakeMag : 0;
@@ -5051,11 +6148,17 @@ export class PurgeGameEngine {
     const isFactoria = this.mapId === 'factoria';
 
     // 1. Base textured ground (wet lawn vs. dense mossy jungle vs. industrial concrete yard)
-    ctx.fillStyle = isFactoria
-      ? this.factoryYardPattern ?? '#151920'
-      : isSelva
-        ? this.jungleGroundPattern ?? '#08130c'
-        : this.grassPattern ?? '#0c120e';
+    ctx.fillStyle = this.isMobileDevice
+      ? isFactoria
+        ? '#151920'
+        : isSelva
+          ? '#08130c'
+          : '#0c120e'
+      : isFactoria
+        ? this.factoryYardPattern ?? '#151920'
+        : isSelva
+          ? this.jungleGroundPattern ?? '#08130c'
+          : this.grassPattern ?? '#0c120e';
     ctx.save();
     ctx.translate(-camLeft, -camTop);
     ctx.fillRect(camLeft, camTop, w, h);
@@ -5072,11 +6175,17 @@ export class PurgeGameEngine {
       }
     }
 
-    ctx.fillStyle = isFactoria
-      ? '#1a1f29'
-      : isSelva
-        ? this.dirtTrailPattern ?? '#1d1914'
-        : this.asphaltPattern ?? '#12151b';
+    ctx.fillStyle = this.isMobileDevice
+      ? isFactoria
+        ? '#1a1f29'
+        : isSelva
+          ? '#1d1914'
+          : '#12151b'
+      : isFactoria
+        ? '#1a1f29'
+        : isSelva
+          ? this.dirtTrailPattern ?? '#1d1914'
+          : this.asphaltPattern ?? '#12151b';
     for (const road of this.map.roads) {
       if (!this.isVisible(road.x, road.y, road.w, road.h, camLeft, camTop, w, h)) continue;
       ctx.fillRect(road.x, road.y, road.w, road.h);
@@ -5237,13 +6346,15 @@ export class PurgeGameEngine {
           s.category === 'lab' ||
           s.category === 'temple' ||
           s.category === 'altar');
-      const pat = useIndustrial
-        ? this.factoryFloorPattern
-        : s.woodStyle
-          ? this.jungleWoodPattern
-          : useTile
-            ? this.tilePattern
-            : this.woodPattern;
+      const pat = this.isMobileDevice
+        ? null
+        : useIndustrial
+          ? this.factoryFloorPattern
+          : s.woodStyle
+            ? this.jungleWoodPattern
+            : useTile
+              ? this.tilePattern
+              : this.woodPattern;
       if (pat) {
         ctx.fillStyle = pat;
         ctx.fillRect(b.x, b.y, b.w, b.h);
@@ -5350,11 +6461,13 @@ export class PurgeGameEngine {
         ctx.fillRect(b.x + 16, b.y + 18, b.w, b.h);
         ctx.fillStyle = s.upperFloorColor ?? (s.woodStyle ? '#5e4028' : '#2a221d');
         ctx.fillRect(b.x, b.y, b.w, b.h);
-        const pat = s.woodStyle
-          ? this.jungleWoodPattern
-          : s.category === 'hospital' || s.category === 'police' || s.category === 'school'
-          ? this.tilePattern
-          : this.woodPattern;
+        const pat = this.isMobileDevice
+          ? null
+          : s.woodStyle
+            ? this.jungleWoodPattern
+            : s.category === 'hospital' || s.category === 'police' || s.category === 'school'
+              ? this.tilePattern
+              : this.woodPattern;
         if (pat) {
           ctx.fillStyle = pat;
           ctx.fillRect(b.x, b.y, b.w, b.h);
@@ -5643,8 +6756,8 @@ export class PurgeGameEngine {
       this.drawCompanion(ctx, c);
     }
 
-    // 16. Player (hidden when inside a stolen car; visible normally, in closets, or in ducts!)
-    if (this.mode !== 'title' && this.player.floor === activeFloor && !this.player.drivingCarId) {
+    // 16. Player (hidden when inside a stolen car or spectating!)
+    if (this.mode !== 'title' && !this.spectating && this.player.floor === activeFloor && !this.player.drivingCarId) {
       if (this.player.inVent) {
         ctx.save();
         ctx.translate(this.player.x, this.player.y);
@@ -5679,6 +6792,15 @@ export class PurgeGameEngine {
       }
     }
 
+    // 16b. Online Cooperative Remote Players
+    if (this.coopActive && this.remotePlayers.size > 0) {
+      for (const rp of this.remotePlayers.values()) {
+        if (!rp.alive || rp.hiding || rp.floor !== activeFloor) continue;
+        if (!this.isVisible(rp.x - 40, rp.y - 40, 80, 80, camLeft, camTop, w, h)) continue;
+        this.drawRemotePlayer(ctx, rp);
+      }
+    }
+
     // 17. Pooled Particles
     for (let i = 0; i < this.particles.length; i++) {
       const p = this.particles[i];
@@ -5691,7 +6813,7 @@ export class PurgeGameEngine {
     ctx.globalAlpha = 1;
 
     // 18. Drifting low-lying nocturnal mist wisps on outdoor streets (Floor 0)
-    if (activeFloor === 0) {
+    if (activeFloor === 0 && !this.isMobileDevice) {
       for (let i = 0; i < 4; i++) {
         const mx = (i * 1150 + this.realTime * (14 + i * 2)) % this.map.width;
         const my = (i * 840 + 360) % this.map.height;
@@ -5958,8 +7080,10 @@ export class PurgeGameEngine {
 
   private drawWall(ctx: CanvasRenderingContext2D, wall: WorldMap['walls'][number]): void {
     // Rich directional cast shadow for stronger 2.5D depth
-    ctx.fillStyle = 'rgba(0,0,0,0.5)';
-    ctx.fillRect(wall.x + 6, wall.y + 7, wall.w, wall.h);
+    if (!this.isMobileDevice) {
+      ctx.fillStyle = 'rgba(0,0,0,0.5)';
+      ctx.fillRect(wall.x + 6, wall.y + 7, wall.w, wall.h);
+    }
 
     if (wall.kind === 'car') {
       ctx.fillStyle = wall.color ?? '#2b3440';
@@ -6057,21 +7181,23 @@ export class PurgeGameEngine {
       ctx.fillStyle = '#3b2310';
       ctx.fillRect(wall.x, wall.y + wall.h - 3.5, wall.w, 3.5);
       // Timber log segments / plank seams
-      ctx.strokeStyle = 'rgba(28,14,5,0.6)';
-      ctx.lineWidth = 1.4;
-      if (wall.w >= wall.h) {
-        for (let sx = wall.x + 28; sx < wall.x + wall.w - 8; sx += 32) {
-          ctx.beginPath();
-          ctx.moveTo(sx, wall.y);
-          ctx.lineTo(sx, wall.y + wall.h);
-          ctx.stroke();
-        }
-      } else {
-        for (let sy = wall.y + 28; sy < wall.y + wall.h - 8; sy += 32) {
-          ctx.beginPath();
-          ctx.moveTo(wall.x, sy);
-          ctx.lineTo(wall.x + wall.w, sy);
-          ctx.stroke();
+      if (!this.isMobileDevice) {
+        ctx.strokeStyle = 'rgba(28,14,5,0.6)';
+        ctx.lineWidth = 1.4;
+        if (wall.w >= wall.h) {
+          for (let sx = wall.x + 28; sx < wall.x + wall.w - 8; sx += 32) {
+            ctx.beginPath();
+            ctx.moveTo(sx, wall.y);
+            ctx.lineTo(sx, wall.y + wall.h);
+            ctx.stroke();
+          }
+        } else {
+          for (let sy = wall.y + 28; sy < wall.y + wall.h - 8; sy += 32) {
+            ctx.beginPath();
+            ctx.moveTo(wall.x, sy);
+            ctx.lineTo(wall.x + wall.w, sy);
+            ctx.stroke();
+          }
         }
       }
       ctx.strokeStyle = 'rgba(245,190,120,0.16)';
@@ -7076,6 +8202,175 @@ export class PurgeGameEngine {
     ctx.restore();
   }
 
+  private drawRemotePlayer(
+    ctx: CanvasRenderingContext2D,
+    rp: RemotePlayerSync & { swingTimer?: number; swingDuration?: number; swingDir?: number }
+  ): void {
+    const skin = getPlayerSkin(rp.skinId);
+    const radius = 15;
+    const stride = Math.sin(rp.walkCycle ?? 0) * 3.4;
+    const swingDur = rp.swingDuration ?? (rp.weapon === 'machete' ? 0.18 : 0.22);
+    const swingProgress =
+      rp.swinging && rp.swingTimer && rp.swingTimer > 0
+        ? clamp(1 - rp.swingTimer / swingDur, 0, 1)
+        : rp.swinging
+          ? 0.5
+          : 0;
+
+    ctx.save();
+    ctx.translate(rp.x, rp.y);
+
+    // Grounded elliptical shadow
+    ctx.fillStyle = 'rgba(0,0,0,0.52)';
+    ctx.beginPath();
+    ctx.ellipse(2, 5, radius * 1.1, radius * 0.78, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Progressive melee cleave smear arc visible on all screens!
+    if (rp.swinging) {
+      ctx.save();
+      ctx.rotate(rp.swingDir ?? rp.facing);
+      ctx.strokeStyle =
+        rp.weapon === 'axe'
+          ? `rgba(251,146,60,${(1 - swingProgress * 0.65) * 0.88})`
+          : rp.weapon === 'machete'
+            ? `rgba(248,250,252,${(1 - swingProgress * 0.65) * 0.9})`
+            : `rgba(254,243,199,${(1 - swingProgress * 0.65) * 0.85})`;
+      ctx.lineWidth = (rp.weapon === 'axe' ? 8 : 6.5) * (1 - swingProgress * 0.4);
+      ctx.beginPath();
+      ctx.arc(0, 0, rp.weapon === 'machete' ? 58 : 56, -1.05, -1.05 + 2.1 * Math.min(1, swingProgress * 1.4 + 0.2));
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Muzzle flash burst on gunshots
+    if (rp.muzzleFlash) {
+      ctx.save();
+      ctx.rotate(rp.facing);
+      ctx.fillStyle = 'rgba(254,240,138,0.92)';
+      ctx.beginPath();
+      ctx.arc(28, 6, 9, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(251,146,60,0.72)';
+      ctx.beginPath();
+      ctx.moveTo(28, 1);
+      ctx.lineTo(44, 6);
+      ctx.lineTo(28, 11);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+
+    ctx.save();
+    ctx.rotate(rp.facing);
+
+    // Boots / feet
+    ctx.fillStyle = skin.boots;
+    ctx.fillRect(stride - 3, -8, 6, 4);
+    ctx.fillRect(-stride - 3, 4, 6, 4);
+
+    // Jacket shoulders & torso
+    ctx.fillStyle = skin.jacket;
+    ctx.beginPath();
+    ctx.ellipse(-1, stride * 0.25, radius * 0.82, radius * 1.15, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = skin.jacketStroke;
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+
+    // Skin-specific accent detail
+    if (skin.style === 'medic_cross') {
+      ctx.fillStyle = skin.accent;
+      ctx.fillRect(-7, -1.5, 6, 3);
+      ctx.fillRect(-5.5, -3, 3, 6);
+    } else if (skin.style === 'hazmat' || skin.style === 'scarf') {
+      ctx.fillStyle = skin.accent;
+      ctx.fillRect(-7, -7, 5, 14);
+    } else {
+      ctx.strokeStyle = skin.accent;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(-1, stride * 0.25, radius * 0.92, Math.PI * 0.55, Math.PI * 1.45);
+      ctx.stroke();
+    }
+
+    // Forearms
+    ctx.fillStyle = skin.sleeves;
+    ctx.fillRect(2, -10, 9, 4);
+    ctx.fillRect(2, 6, 10, 4);
+
+    // Equipped weapon / flashlight (animated pivoting swing for bat, axe & machete!)
+    if (rp.weapon === 'bat') {
+      const swingOff = rp.swinging ? -1.4 + swingProgress * 2.8 : 0.35;
+      ctx.save();
+      ctx.translate(7, 8);
+      ctx.rotate(swingOff);
+      ctx.fillStyle = '#92400e';
+      ctx.fillRect(0, -2, 24, 4);
+      ctx.fillStyle = '#d97706';
+      ctx.fillRect(14, -2.8, 10, 5.6);
+      ctx.restore();
+    } else if (rp.weapon === 'axe') {
+      const swingOff = rp.swinging ? -1.55 + swingProgress * 3.1 : 0.32;
+      ctx.save();
+      ctx.translate(7, 8);
+      ctx.rotate(swingOff);
+      ctx.fillStyle = '#78350f';
+      ctx.fillRect(0, -2, 25, 4);
+      ctx.fillStyle = '#cbd5e1';
+      ctx.fillRect(17, -7, 9, 12);
+      ctx.fillStyle = '#dc2626';
+      ctx.fillRect(24, -7, 2.5, 12);
+      ctx.restore();
+    } else if (rp.weapon === 'machete') {
+      const swingOff = rp.swinging ? -1.65 + swingProgress * 3.3 : 0.28;
+      ctx.save();
+      ctx.translate(7, 8);
+      ctx.rotate(swingOff);
+      ctx.fillStyle = '#1e293b';
+      ctx.fillRect(0, -1.8, 7, 3.6);
+      ctx.fillStyle = '#e2e8f0';
+      ctx.fillRect(7, -2.5, 22, 4.6);
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillRect(24, -3.2, 6, 3.5);
+      ctx.restore();
+    } else if (rp.weapon === 'pistol' || rp.weapon === 'rifle' || rp.weapon === 'shotgun') {
+      ctx.fillStyle = '#64748b';
+      ctx.fillRect(9, 4, rp.weapon === 'pistol' ? 14 : 22, 4);
+    } else {
+      ctx.fillStyle = '#94a3b8';
+      ctx.fillRect(8, 6, 11, 3.5);
+    }
+
+    // Head with skin face/visor
+    ctx.fillStyle = skin.head;
+    ctx.beginPath();
+    ctx.arc(1, 0, radius * 0.62, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = skin.face;
+    ctx.beginPath();
+    ctx.arc(4, 0, radius * 0.42, -Math.PI * 0.45, Math.PI * 0.45);
+    ctx.fill();
+
+    ctx.restore();
+
+    // Player name tag + compact HP bar
+    const hpPct = clamp(rp.hp / Math.max(1, rp.maxHp), 0, 1);
+    ctx.fillStyle = 'rgba(0,0,0,0.72)';
+    ctx.fillRect(-18, -28, 36, 4);
+    ctx.fillStyle = hpPct > 0.4 ? '#22c55e' : '#dc2626';
+    ctx.fillRect(-18, -28, 36 * hpPct, 4);
+
+    ctx.font = '700 11px "Barlow Condensed", sans-serif';
+    ctx.textAlign = 'center';
+    const label = rp.paused ? `${rp.name} (PAUSA)` : rp.name;
+    ctx.fillStyle = 'rgba(0,0,0,0.9)';
+    ctx.fillText(label, 1, -32);
+    ctx.fillStyle = rp.paused ? '#fbbf24' : '#e2e8f0';
+    ctx.fillText(label, 0, -33);
+    ctx.restore();
+  }
+
   private drawPlayer(ctx: CanvasRenderingContext2D): void {
     const p = this.player;
     ctx.save();
@@ -7568,6 +8863,22 @@ export class PurgeGameEngine {
       ctx.arc(4, 0, 5.5, 0, Math.PI * 2);
       ctx.fill();
     } else if (boss.kind === 'gigante') {
+      // Menacing wide predator vision cone so players clearly perceive El Gigante's sightline
+      ctx.save();
+      ctx.rotate(boss.facing);
+      ctx.fillStyle = 'rgba(220,38,38,0.12)';
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.arc(0, 0, 520, -GIGANTE_VISION_HALF_ANGLE, GIGANTE_VISION_HALF_ANGLE);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(239,68,68,0.28)';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.arc(0, 0, 520, -GIGANTE_VISION_HALF_ANGLE, GIGANTE_VISION_HALF_ANGLE);
+      ctx.stroke();
+      ctx.restore();
+
       // Earth-shaking seismic aura ring
       ctx.strokeStyle = `rgba(239,68,68,${0.4 + pulse * 0.45})`;
       ctx.lineWidth = 3.5;
@@ -8004,25 +9315,52 @@ export class PurgeGameEngine {
     };
 
     if (!this.cctvOpen && this.mode !== 'title') {
-      const haloRadius = this.player.hidingSpotId ? 58 : inBlackout ? 48 : 92;
-      punchGlow(this.player.x, this.player.y, haloRadius, inBlackout ? 0.65 : 0.85);
+      const spec = this.getSpectatedRemotePlayer();
+      const viewX = spec ? spec.x : this.player.x;
+      const viewY = spec ? spec.y : this.player.y;
+      const viewFacing = spec ? spec.facing : this.player.facing;
+      const viewHiding = spec ? spec.hiding : Boolean(this.player.hidingSpotId);
+      const viewFlashOn = spec
+        ? spec.flashlightOn && !spec.hiding
+        : this.player.flashlightOn && this.player.battery > 0.2 && !this.player.hidingSpotId;
+      const haloRadius = viewHiding ? 58 : inBlackout ? 48 : 92;
+      punchGlow(viewX, viewY, haloRadius, inBlackout ? 0.65 : 0.85);
 
-      if (this.player.muzzleFlashTimer > 0) {
+      if (!spec && this.player.muzzleFlashTimer > 0) {
         punchGlow(this.player.x, this.player.y, 260, 0.98);
       }
 
-      if (this.player.flashlightOn && this.player.battery > 0.2 && !this.player.hidingSpotId) {
-        const rays = this.isMobileDevice ? 18 : 26;
+      // Remote coop teammates' halos, flashlights & muzzle flashes
+      if (this.coopActive && this.remotePlayers.size > 0) {
+        for (const rp of this.remotePlayers.values()) {
+          if (!rp.alive || rp.hiding || rp.floor !== activeFloor || (spec && rp.id === spec.id)) continue;
+          punchGlow(rp.x, rp.y, 84, 0.78);
+          if (rp.muzzleFlash) {
+            punchGlow(rp.x, rp.y, 240, 0.95);
+          }
+          if (rp.flashlightOn) {
+            punchGlow(
+              rp.x + Math.cos(rp.facing) * 145,
+              rp.y + Math.sin(rp.facing) * 145,
+              155,
+              0.72
+            );
+          }
+        }
+      }
+
+      if (viewFlashOn) {
+        const rays = this.isMobileDevice ? 12 : 26;
         const halfCone = 0.44;
-        const maxDist = this.player.battery < 15 ? 260 : 420;
-        const px = (this.player.x - camLeft) * scaleX;
-        const py = (this.player.y - camTop) * scaleY;
+        const maxDist = !spec && this.player.battery < 15 ? 260 : 420;
+        const px = (viewX - camLeft) * scaleX;
+        const py = (viewY - camTop) * scaleY;
 
         // Spatial pre-filter: scan walls & barricaded doorways ONCE instead of per ray
-        const rMinX = this.player.x - maxDist;
-        const rMaxX = this.player.x + maxDist;
-        const rMinY = this.player.y - maxDist;
-        const rMaxY = this.player.y + maxDist;
+        const rMinX = viewX - maxDist;
+        const rMaxX = viewX + maxDist;
+        const rMinY = viewY - maxDist;
+        const rMaxY = viewY + maxDist;
         const localWalls = [];
         for (let wi = 0; wi < this.map.walls.length; wi++) {
           const wObj = this.map.walls[wi];
@@ -8055,10 +9393,10 @@ export class PurgeGameEngine {
         lctx.beginPath();
         lctx.moveTo(px, py);
         for (let i = 0; i <= rays; i++) {
-          const ang = this.player.facing - halfCone + (i / rays) * (halfCone * 2);
+          const ang = viewFacing - halfCone + (i / rays) * (halfCone * 2);
           const hit = castLightRay(
-            this.player.x,
-            this.player.y,
+            viewX,
+            viewY,
             ang,
             maxDist,
             localWalls,
@@ -8111,6 +9449,9 @@ export class PurgeGameEngine {
     if (this.superBoss.active && this.superBoss.floor === activeFloor && this.superBoss.kind === 'chaman') {
       punchGlow(this.superBoss.x, this.superBoss.y, 130, 0.75);
     }
+    if (this.superBoss.active && this.superBoss.floor === activeFloor && this.superBoss.kind === 'gigante') {
+      punchGlow(this.superBoss.x, this.superBoss.y, 130, 0.52);
+    }
     if (this.superBoss.active && this.superBoss.floor === activeFloor && this.superBoss.kind === 'camioneta') {
       punchGlow(this.superBoss.x, this.superBoss.y, 135, 0.85);
       punchGlow(
@@ -8143,7 +9484,7 @@ export class PurgeGameEngine {
     this.ctx.drawImage(this.lightCanvas, 0, 0, this.viewW, this.viewH);
 
     // Warm sodium & fire reflection pools
-    if (!this.cctvOpen && activeFloor === 0) {
+    if (!this.cctvOpen && activeFloor === 0 && !this.isMobileDevice) {
       for (const lamp of this.map.streetLamps) {
         if (lamp.broken || (!sectorPower[lamp.sector] && !fullMapLit)) continue;
         const sx = lamp.x - camLeft;
@@ -8173,7 +9514,7 @@ export class PurgeGameEngine {
     ctx.strokeStyle = 'rgba(180,204,232,0.12)';
     ctx.lineWidth = 1;
     ctx.beginPath();
-    const count = this.isMobileDevice ? 22 : 52;
+    const count = this.isMobileDevice ? 12 : 52;
     const t = this.realTime;
     for (let i = 0; i < count; i++) {
       const rx = ((i * 197 + t * 185) % (w + 80)) - 40;
@@ -8203,12 +9544,14 @@ export class PurgeGameEngine {
     h: number,
     tint: [number, number, number]
   ): void {
-    ctx.fillStyle =
-      this.mapId === 'selva'
-        ? `rgba(${Math.max(4, tint[0] - 4)},${Math.min(45, tint[1] + 14)},${tint[2]},0.16)`
-        : `rgba(${tint[0]},${tint[1]},${tint[2]},0.13)`;
-    ctx.fillRect(0, 0, w, h);
-    ctx.drawImage(this.vignetteCanvas, 0, 0, w, h);
+    if (!this.isMobileDevice) {
+      ctx.fillStyle =
+        this.mapId === 'selva'
+          ? `rgba(${Math.max(4, tint[0] - 4)},${Math.min(45, tint[1] + 14)},${tint[2]},0.16)`
+          : `rgba(${tint[0]},${tint[1]},${tint[2]},0.13)`;
+      ctx.fillRect(0, 0, w, h);
+      ctx.drawImage(this.vignetteCanvas, 0, 0, w, h);
+    }
 
     if (this.player.hp < 50 || this.player.hitFlash > 0 || this.player.weakenedTimer > 0) {
       const dmgAlpha = Math.max(
