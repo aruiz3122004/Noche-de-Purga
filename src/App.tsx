@@ -256,7 +256,7 @@ export default function App() {
     const onAppInstalled = () => {
       setIsStandalone(true);
       setDeferredInstallPrompt(null);
-      pushCoopNotice('Juego instalado en tu dispositivo', 4000);
+      pushCoopNotice('¡Listo! Abre "Noche de Purga" desde tu pantalla de inicio.', 5500);
     };
     window.addEventListener('beforeinstallprompt', onBeforeInstall);
     window.addEventListener('appinstalled', onAppInstalled);
@@ -271,13 +271,16 @@ export default function App() {
       await deferredInstallPrompt.prompt();
       const choice = await deferredInstallPrompt.userChoice;
       if (choice.outcome === 'accepted') {
-        setIsStandalone(true);
         setDeferredInstallPrompt(null);
+        pushCoopNotice(
+          'Descargando app en Android... Cuando termine, ábrela desde tu pantalla de inicio (en Xiaomi/MIUI permite accesos directos).',
+          7500
+        );
       }
     } else {
       pushCoopNotice(
-        'En tu navegador: abre el menú (⋮ o Compartir) y toca "Instalar app" / "Añadir a inicio"',
-        6500
+        'En Chrome Android: menú (⋮) → "Instalar aplicación" o "Añadir a pantalla de inicio". Si ya la instalaste, ábrela desde el ícono.',
+        7000
       );
     }
   }, [deferredInstallPrompt, pushCoopNotice]);

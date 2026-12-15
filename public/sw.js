@@ -1,4 +1,4 @@
-const CACHE_NAME = 'noche-de-purga-v1';
+const CACHE_NAME = 'noche-de-purga-v2';
 const CORE_ASSETS = [
   '/',
   '/index.html',

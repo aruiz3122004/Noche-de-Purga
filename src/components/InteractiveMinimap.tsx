@@ -488,7 +488,7 @@ export const InteractiveMinimap: React.FC<InteractiveMinimapProps> = ({
                     paintOrder="stroke"
                     fontFamily="Barlow Condensed, sans-serif"
                     fontWeight="700"
-                    fontSize="120"
+                    fontSize="190"
                   >
                     {meta.name.toUpperCase()} {!powered ? '· SIN LUZ' : ''}
                   </text>
@@ -550,7 +550,7 @@ export const InteractiveMinimap: React.FC<InteractiveMinimapProps> = ({
                 paintOrder="stroke"
                 fontFamily="Barlow Condensed, sans-serif"
                 fontWeight="700"
-                fontSize={isLarge ? (isMajor ? 122 : 94) : isMajor ? 84 : 68}
+                fontSize={isLarge ? (isMajor ? 170 : 132) : isMajor ? 84 : 68}
               >
                 {s.shortName}
               </text>
@@ -1115,178 +1115,183 @@ export const InteractiveMinimap: React.FC<InteractiveMinimapProps> = ({
           aria-label={isFactoria ? 'Mapa de La Factoría' : isSelva ? 'Mapa de La Selva' : 'Mapa del Vecindario'}
           data-testid="minimap-expanded"
           onClick={() => onSetExpanded(false)}
-          className="fixed inset-0 z-30 pointer-events-auto bg-[#040508]/94 flex items-center justify-center p-3 sm:p-5"
+          className="fixed inset-0 z-30 pointer-events-auto bg-[#040508]/95 flex items-center justify-center p-2.5 sm:p-4"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-5xl flex flex-col gap-2.5 max-h-[96vh]"
+            className="w-full max-w-6xl max-h-[97dvh] flex flex-col gap-2.5 [@media(max-height:560px)]:grid [@media(max-height:560px)]:grid-cols-[minmax(0,1.4fr)_minmax(235px,0.9fr)] [@media(max-height:560px)]:gap-3 [@media(max-height:560px)]:items-stretch"
           >
-            {/* Header + Plain-Spanish "Where You Are & Next Step" Guidance Strip */}
-            <div className="flex flex-wrap items-center justify-between gap-3 pb-2 border-b border-white/15">
-              <div className="flex flex-wrap items-baseline gap-4">
-                <span className="font-display text-lg sm:text-xl font-bold tracking-[0.16em] uppercase text-white hud-title-shadow">
-                  {isFactoria ? 'La Factoría' : isSelva ? 'La Selva' : 'Vecindario'}
-                </span>
-                <span className="font-mono-tabular text-xs text-white/70">
-                  {activeKillers}/{maxKillers} · {minimap.cameras.length} cámaras
-                  {mapLightActive ? ' · Radar activo' : ''}
-                </span>
+            {/* Full Interactive Tactical Map Body — fills almost full height in landscape mobile! */}
+            <div className="order-2 [@media(max-height:560px)]:order-1 flex items-center justify-center min-h-0">
+              <div className="relative aspect-[4/3] h-[62vh] [@media(max-height:560px)]:h-[calc(100dvh-28px)] max-w-full max-h-full mx-auto border border-white/30 bg-[#070a0f] overflow-hidden shadow-[0_12px_36px_rgba(0,0,0,0.85)]">
+                {renderMapSvg(true)}
               </div>
-
-              <button
-                type="button"
-                aria-label="Cerrar mapa"
-                onClick={() => onSetExpanded(false)}
-                className="inline-flex items-center gap-1.5 bg-transparent border-0 p-0 text-xs font-hud uppercase tracking-[0.16em] text-white/85 hover:text-white cursor-pointer"
-              >
-                <X className="w-4 h-4" strokeWidth={2.2} />
-                <span>Cerrar</span>
-              </button>
             </div>
 
-            {/* Crystal-Clear Guidance Strip: Estás aquí -> Próximo paso */}
-            <div
-              data-testid="minimap-guidance"
-              className="flex flex-wrap items-center justify-between gap-x-6 gap-y-1 text-xs sm:text-sm font-hud tracking-[0.06em] text-white hud-text-shadow"
-            >
-              <span>
-                <span className="text-[#38bdf8] font-bold uppercase mr-1.5">Estás en:</span>
-                <span className="font-semibold">{guidance.locationText}</span>
-              </span>
-              <span>
-                <span className="text-[#dc2626] font-bold uppercase mr-1.5">▸ Próximo paso:</span>
-                <span className="font-semibold">{guidance.stepText}</span>
-              </span>
-            </div>
-
-            {/* Clean Mission Progress Row */}
-            <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs font-hud tracking-[0.08em]">
-              {missions.map((m) => {
-                const isCurrent = activeMission?.id === m.id && !m.done;
-                return (
-                  <button
-                    key={m.id}
-                    type="button"
-                    onClick={() => setSelectedSector(m.sector)}
-                    className={`inline-flex items-center gap-1.5 pb-0.5 border-b transition-colors cursor-pointer ${
-                      m.done
-                        ? 'border-transparent text-white/35 line-through'
-                        : isCurrent
-                          ? 'border-[#dc2626] text-white font-semibold'
-                          : 'border-transparent text-white/70 hover:text-white'
-                    }`}
-                  >
-                    <span>{m.shortLabel}</span>
-                    <span className="font-mono-tabular text-[10px] text-white/50">{m.sector}</span>
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Full Interactive Tactical Map Body — crisp 4:3 fit so 100% of all 4 sectors show uncropped! */}
-            <div className="relative aspect-[4/3] h-[56vh] [@media(max-height:520px)]:h-[44vh] max-w-full mx-auto border border-white/25 bg-[#070a0f] overflow-hidden">
-              {renderMapSvg(true)}
-            </div>
-
-            {/* Sector Selector + Pure White Sector Details */}
-            <div className="flex flex-col gap-1.5 pt-1">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-5">
-                  {SECTOR_ORDER.map((sid) => {
-                    const sel = activeSector === sid;
-                    const pwr = minimap.sectorPower[sid];
-                    return (
-                      <button
-                        key={sid}
-                        type="button"
-                        data-sector-btn={sid}
-                        onClick={() => setSelectedSector(sid)}
-                        className={`font-mono-tabular text-xs font-bold tracking-[0.16em] pb-1 border-b-2 transition-colors cursor-pointer ${
-                          sel
-                            ? 'border-[#dc2626] text-white'
-                            : !pwr
-                              ? 'border-transparent text-white/45 hover:text-white'
-                              : 'border-transparent text-white/65 hover:text-white'
-                        }`}
-                      >
-                        {sid}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <div className="flex items-center gap-3 font-hud text-sm uppercase tracking-[0.12em]">
-                  <span className="font-bold text-white">
-                    {sectorInfo.code} · {sectorInfo.name}
+            {/* Header, Guidance, Missions, Sectors & Legend */}
+            <div className="order-1 [@media(max-height:560px)]:order-2 flex flex-col gap-2 [@media(max-height:560px)]:overflow-y-auto [@media(max-height:560px)]:pr-1">
+              {/* Header */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-white/15">
+                <div className="flex flex-wrap items-baseline gap-3">
+                  <span className="font-display text-base sm:text-xl font-bold tracking-[0.16em] uppercase text-white hud-title-shadow">
+                    {isFactoria ? 'La Factoría' : isSelva ? 'La Selva' : 'Vecindario'}
                   </span>
-                  <span className="font-mono-tabular text-xs text-white/70">
-                    {sectorInfo.powered ? 'Luz ON' : 'Sin luz'}
+                  <span className="font-mono-tabular text-[11px] sm:text-xs text-white/70">
+                    {activeKillers}/{maxKillers} · {minimap.cameras.length} cámaras
+                    {mapLightActive ? ' · Radar activo' : ''}
                   </span>
                 </div>
+
+                <button
+                  type="button"
+                  aria-label="Cerrar mapa"
+                  onClick={() => onSetExpanded(false)}
+                  className="inline-flex items-center gap-1.5 bg-transparent border-0 p-0 text-xs font-hud uppercase tracking-[0.16em] text-white/85 hover:text-white cursor-pointer"
+                >
+                  <X className="w-4 h-4" strokeWidth={2.2} />
+                  <span>Cerrar</span>
+                </button>
               </div>
 
+              {/* Crystal-Clear Guidance Strip: Estás aquí -> Próximo paso */}
               <div
-                className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs font-hud tracking-[0.06em]"
-                data-testid="sector-details"
+                data-testid="minimap-guidance"
+                className="flex flex-wrap [@media(max-height:560px)]:flex-col items-start sm:items-center [@media(max-height:560px)]:items-start justify-between gap-x-6 gap-y-1 text-xs sm:text-sm font-hud tracking-[0.06em] text-white hud-text-shadow"
               >
-                {sectorInfo.entries.map((entry, i) => (
-                  <React.Fragment key={i}>
-                    {i > 0 && <span className="text-white/25">·</span>}
-                    <span
-                      className={
-                        entry.emphasis === 'danger'
-                          ? 'text-white font-bold underline decoration-[#dc2626] underline-offset-4'
-                          : entry.emphasis === 'bright'
-                            ? 'text-white font-semibold'
-                            : entry.emphasis === 'dim'
-                              ? 'text-white/35 line-through'
-                              : 'text-white/75'
-                      }
-                    >
-                      {entry.label}
-                    </span>
-                  </React.Fragment>
-                ))}
-                {sectorInfo.missionHere && (
-                  <span className="text-white font-semibold ml-auto">
-                    <span className="text-[#dc2626] mr-1">▸</span>
-                    {sectorInfo.missionHere.hint}
-                  </span>
-                )}
+                <span>
+                  <span className="text-[#38bdf8] font-bold uppercase mr-1.5">Estás en:</span>
+                  <span className="font-semibold">{guidance.locationText}</span>
+                </span>
+                <span>
+                  <span className="text-[#dc2626] font-bold uppercase mr-1.5">▸ Próximo paso:</span>
+                  <span className="font-semibold">{guidance.stepText}</span>
+                </span>
               </div>
 
-              {/* Clean Minimal Legend */}
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-2 border-t border-white/12 text-[11px] text-white/70 font-mono-tabular">
-                <span className="inline-flex items-center gap-1.5 text-white font-semibold">
-                  <i className="inline-block w-2.5 h-2.5 rounded-full border-2 border-[#38bdf8] bg-white" /> Tú
-                </span>
-                {!isFactoria && (
-                  <span className="inline-flex items-center gap-1.5">
-                    <i className="inline-block w-2 h-2 border border-white rotate-45" /> Piezas
+              {/* Clean Mission Progress Row */}
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-hud tracking-[0.08em]">
+                {missions.map((m) => {
+                  const isCurrent = activeMission?.id === m.id && !m.done;
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => setSelectedSector(m.sector)}
+                      className={`inline-flex items-center gap-1.5 pb-0.5 border-b transition-colors cursor-pointer ${
+                        m.done
+                          ? 'border-transparent text-white/35 line-through'
+                          : isCurrent
+                            ? 'border-[#dc2626] text-white font-semibold'
+                            : 'border-transparent text-white/70 hover:text-white'
+                      }`}
+                    >
+                      <span>{m.shortLabel}</span>
+                      <span className="font-mono-tabular text-[10px] text-white/50">{m.sector}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Sector Selector + Pure White Sector Details */}
+              <div className="flex flex-col gap-1.5 pt-1 border-t border-white/10 [@media(max-height:560px)]:mt-auto">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-4">
+                    {SECTOR_ORDER.map((sid) => {
+                      const sel = activeSector === sid;
+                      const pwr = minimap.sectorPower[sid];
+                      return (
+                        <button
+                          key={sid}
+                          type="button"
+                          data-sector-btn={sid}
+                          onClick={() => setSelectedSector(sid)}
+                          className={`font-mono-tabular text-xs font-bold tracking-[0.16em] pb-1 border-b-2 transition-colors cursor-pointer ${
+                            sel
+                              ? 'border-[#dc2626] text-white'
+                              : !pwr
+                                ? 'border-transparent text-white/45 hover:text-white'
+                                : 'border-transparent text-white/65 hover:text-white'
+                          }`}
+                        >
+                          {sid}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex items-center gap-2.5 font-hud text-xs sm:text-sm uppercase tracking-[0.12em]">
+                    <span className="font-bold text-white">
+                      {sectorInfo.code} · {sectorInfo.name}
+                    </span>
+                    <span className="font-mono-tabular text-[11px] text-white/70">
+                      {sectorInfo.powered ? 'Luz ON' : 'Sin luz'}
+                    </span>
+                  </div>
+                </div>
+
+                <div
+                  className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs font-hud tracking-[0.06em]"
+                  data-testid="sector-details"
+                >
+                  {sectorInfo.entries.map((entry, i) => (
+                    <React.Fragment key={i}>
+                      {i > 0 && <span className="text-white/25">·</span>}
+                      <span
+                        className={
+                          entry.emphasis === 'danger'
+                            ? 'text-white font-bold underline decoration-[#dc2626] underline-offset-4'
+                            : entry.emphasis === 'bright'
+                              ? 'text-white font-semibold'
+                              : entry.emphasis === 'dim'
+                                ? 'text-white/35 line-through'
+                                : 'text-white/75'
+                        }
+                      >
+                        {entry.label}
+                      </span>
+                    </React.Fragment>
+                  ))}
+                  {sectorInfo.missionHere && (
+                    <span className="text-white font-semibold ml-auto">
+                      <span className="text-[#dc2626] mr-1">▸</span>
+                      {sectorInfo.missionHere.hint}
+                    </span>
+                  )}
+                </div>
+
+                {/* Clean Minimal Legend */}
+                <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 pt-1.5 border-t border-white/12 text-[11px] text-white/70 font-mono-tabular">
+                  <span className="inline-flex items-center gap-1.5 text-white font-semibold">
+                    <i className="inline-block w-2.5 h-2.5 rounded-full border-2 border-[#38bdf8] bg-white" /> Tú
                   </span>
-                )}
-                {isFactoria && (
-                  <>
+                  {!isFactoria && (
                     <span className="inline-flex items-center gap-1.5">
-                      <i className="inline-block w-3 h-2 bg-[#eab308]" /> Autos
+                      <i className="inline-block w-2 h-2 border border-white rotate-45" /> Piezas
                     </span>
-                    <span className="inline-flex items-center gap-1.5">
-                      <i className="inline-block w-3 h-0.5 bg-[#38bdf8]" /> Ductos
-                    </span>
-                  </>
-                )}
-                <span className="inline-flex items-center gap-1.5">
-                  <i className="inline-block w-2 h-2 rounded-full bg-[#38bdf8]" /> Cámaras
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <i className="inline-block w-2 h-2 bg-[#c084fc] rotate-45" /> Puzzle
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <i className="inline-block w-2.5 h-2.5 bg-[#dc2626] rotate-45" /> {bossLegendLabel}
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <i className="inline-block w-2 h-2 rounded-full bg-[#4ade80]" /> {escapeLegendLabel}
-                </span>
+                  )}
+                  {isFactoria && (
+                    <>
+                      <span className="inline-flex items-center gap-1.5">
+                        <i className="inline-block w-3 h-2 bg-[#eab308]" /> Autos
+                      </span>
+                      <span className="inline-flex items-center gap-1.5">
+                        <i className="inline-block w-3 h-0.5 bg-[#38bdf8]" /> Ductos
+                      </span>
+                    </>
+                  )}
+                  <span className="inline-flex items-center gap-1.5">
+                    <i className="inline-block w-2 h-2 rounded-full bg-[#38bdf8]" /> Cámaras
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <i className="inline-block w-2 h-2 bg-[#c084fc] rotate-45" /> Puzzle
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <i className="inline-block w-2.5 h-2.5 bg-[#dc2626] rotate-45" /> {bossLegendLabel}
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <i className="inline-block w-2 h-2 rounded-full bg-[#4ade80]" /> {escapeLegendLabel}
+                  </span>
+                </div>
               </div>
             </div>
           </div>
