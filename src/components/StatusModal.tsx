@@ -6,6 +6,7 @@ interface StatusModalProps {
   mode: GameModeState;
   stats: RunStats | null;
   sensitivity: number;
+  isMultiplayer?: boolean;
   onChangeSensitivity: (value: number) => void;
   onResume: () => void;
   onRestart: () => void;
@@ -22,6 +23,7 @@ export const StatusModal: React.FC<StatusModalProps> = ({
   mode,
   stats,
   sensitivity,
+  isMultiplayer = false,
   onChangeSensitivity,
   onResume,
   onRestart,
@@ -58,13 +60,15 @@ export const StatusModal: React.FC<StatusModalProps> = ({
               <span>Continuar</span>
               <span className="block h-[2px] w-12 group-hover:w-full mx-auto mt-1.5 bg-[#dc2626] transition-all duration-200" />
             </button>
-            <button
-              type="button"
-              onClick={onRestart}
-              className="font-hud text-base [@media(max-height:520px)]:text-sm font-semibold tracking-[0.2em] uppercase text-white/75 hover:text-white cursor-pointer transition-colors hud-text-shadow"
-            >
-              Reiniciar
-            </button>
+            {!isMultiplayer && (
+              <button
+                type="button"
+                onClick={onRestart}
+                className="font-hud text-base [@media(max-height:520px)]:text-sm font-semibold tracking-[0.2em] uppercase text-white/75 hover:text-white cursor-pointer transition-colors hud-text-shadow"
+              >
+                Reiniciar
+              </button>
+            )}
             <button
               type="button"
               onClick={onTitle}
@@ -200,21 +204,23 @@ export const StatusModal: React.FC<StatusModalProps> = ({
         </div>
 
         <div className="flex items-center gap-10">
-          <button
-            type="button"
-            data-start="true"
-            onClick={onRestart}
-            className="group font-display text-lg sm:text-xl font-bold tracking-[0.2em] uppercase text-white py-1.5 cursor-pointer hud-title-shadow"
-          >
-            <span>{escaped ? 'Nueva Partida' : 'Reintentar'}</span>
-            <span className="block h-[2px] w-full mt-1.5 bg-[#dc2626] group-hover:bg-white transition-colors" />
-          </button>
+          {!isMultiplayer && (
+            <button
+              type="button"
+              data-start="true"
+              onClick={onRestart}
+              className="group font-display text-lg sm:text-xl font-bold tracking-[0.2em] uppercase text-white py-1.5 cursor-pointer hud-title-shadow"
+            >
+              <span>{escaped ? 'Nueva Partida' : 'Reintentar'}</span>
+              <span className="block h-[2px] w-full mt-1.5 bg-[#dc2626] group-hover:bg-white transition-colors" />
+            </button>
+          )}
           <button
             type="button"
             onClick={onTitle}
             className="font-hud text-sm font-semibold tracking-[0.2em] uppercase text-white/60 hover:text-white cursor-pointer transition-colors"
           >
-            Menú
+            {isMultiplayer ? 'Menú Principal' : 'Menú'}
           </button>
         </div>
       </div>

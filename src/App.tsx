@@ -687,6 +687,7 @@ export default function App() {
           mode={mode}
           stats={runStats}
           sensitivity={globalConfig.sensitivity}
+          isMultiplayer={coopStarted || Boolean(mpRoom)}
           onChangeSensitivity={(sensitivity) =>
             handleUpdateGlobalConfig({ ...globalConfig, sensitivity })
           }

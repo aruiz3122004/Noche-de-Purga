@@ -107,21 +107,28 @@ export const GameHud: React.FC<GameHudProps> = ({
   const sprintPointerId = useRef<number | null>(null);
   const lastTouchActionTs = useRef<Record<string, number>>({});
 
+  const onTouchMoveRef = useRef(onTouchMove);
+  const onTouchSprintRef = useRef(onTouchSprint);
+  onTouchMoveRef.current = onTouchMove;
+  onTouchSprintRef.current = onTouchSprint;
+
   const setKnobVisual = (x: number, y: number) => {
     if (stickKnobRef.current) {
       stickKnobRef.current.style.transform = `translate3d(${x}px, ${y}px, 0)`;
     }
   };
 
-  // Prevent stuck touch joystick/sprint movement when opening or closing the map, CCTV, or dying on mobile
+  // Prevent stuck touch joystick/sprint movement ONLY when map, CCTV, or death state actually toggles
+  // (using refs so HUD re-renders NEVER cancel an active touch drag!)
+  const isPlayerDead = hud.hp <= 0;
   useEffect(() => {
     activePointerId.current = null;
     sprintPointerId.current = null;
     setSprintActive(false);
     setKnobVisual(0, 0);
-    onTouchMove(0, 0);
-    onTouchSprint(false);
-  }, [mapExpanded, hud.cctvOpen, hud.hp <= 0, onTouchMove, onTouchSprint]);
+    onTouchMoveRef.current(0, 0);
+    onTouchSprintRef.current(false);
+  }, [mapExpanded, hud.cctvOpen, isPlayerDead]);
 
   /**
    * True multi-touch handler for mobile buttons: triggers immediately on `pointerdown`

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ChevronRight, FastForward } from 'lucide-react';
+import { ChevronLeft, ChevronRight, FastForward } from 'lucide-react';
 import { createGamepadTracker, pollGamepadSnapshot, readBrowserGamepads } from '../game/gamepad';
 import { getMapIntroStory } from '../game/lore';
 import { MapId } from '../game/types';
@@ -9,7 +9,7 @@ interface MapIntroCinematicProps {
   onFinish: () => void;
 }
 
-const SLIDE_DURATION_MS = 11500;
+const SLIDE_DURATION_MS = 18000;
 
 const SceneBackdrop: React.FC<{ theme: 'city' | 'jungle' | 'factory'; accent: string }> = ({
   theme,
@@ -79,6 +79,14 @@ export const MapIntroCinematic: React.FC<MapIntroCinematicProps> = ({ mapId, onF
     setProgress(0);
   }, [story.slides.length, safeFinish]);
 
+  const goPrev = useCallback(() => {
+    const prev = slideIdxRef.current - 1;
+    if (prev < 0) return;
+    slideIdxRef.current = prev;
+    setSlideIdx(prev);
+    setProgress(0);
+  }, []);
+
   // Smooth auto-advance timer per slide (throttled ~15Hz so React never re-renders at 60Hz)
   useEffect(() => {
     const start = performance.now();
@@ -102,6 +110,9 @@ export const MapIntroCinematic: React.FC<MapIntroCinematicProps> = ({ mapId, onF
       } else if (e.code === 'Space' || e.code === 'Enter' || e.code === 'ArrowRight') {
         e.preventDefault();
         goNext();
+      } else if (e.code === 'ArrowLeft') {
+        e.preventDefault();
+        goPrev();
       }
     };
     window.addEventListener('keydown', onKey);
@@ -118,7 +129,7 @@ export const MapIntroCinematic: React.FC<MapIntroCinematicProps> = ({ mapId, onF
       window.removeEventListener('keydown', onKey);
       window.clearInterval(gpTimer);
     };
-  }, [goNext, safeFinish]);
+  }, [goNext, goPrev, safeFinish]);
 
   const slide = story.slides[slideIdx] ?? story.slides[0];
   const isLast = slideIdx >= story.slides.length - 1;
@@ -203,15 +214,29 @@ export const MapIntroCinematic: React.FC<MapIntroCinematicProps> = ({ mapId, onF
             {slideIdx + 1}/{story.slides.length} · {story.objectiveSummary}
           </span>
 
-          <button
-            type="button"
-            data-testid="next-cinematic-btn"
-            onClick={goNext}
-            className="inline-flex items-center gap-1.5 shrink-0 font-display text-xs sm:text-sm font-bold uppercase tracking-[0.2em] text-white border-b-2 border-[#dc2626] hover:border-white pb-0.5 cursor-pointer transition-colors"
-          >
-            <span>{isLast ? 'ENTRAR AL MAPA' : 'SIGUIENTE'}</span>
-            <ChevronRight className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-4 shrink-0">
+            {slideIdx > 0 && (
+              <button
+                type="button"
+                data-testid="prev-cinematic-btn"
+                onClick={goPrev}
+                className="inline-flex items-center gap-1 shrink-0 font-display text-xs sm:text-sm font-bold uppercase tracking-[0.18em] text-white/75 hover:text-white border-b-2 border-white/25 hover:border-white pb-0.5 cursor-pointer transition-colors"
+              >
+                <ChevronLeft className="w-4 h-4" />
+                <span>« Anterior</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              data-testid="next-cinematic-btn"
+              onClick={goNext}
+              className="inline-flex items-center gap-1.5 shrink-0 font-display text-xs sm:text-sm font-bold uppercase tracking-[0.2em] text-white border-b-2 border-[#dc2626] hover:border-white pb-0.5 cursor-pointer transition-colors"
+            >
+              <span>{isLast ? 'ENTRAR AL MAPA' : 'SIGUIENTE'}</span>
+              <ChevronRight className="w-4 h-4" />
+            </button>
+          </div>
         </div>
       </div>
     </div>
