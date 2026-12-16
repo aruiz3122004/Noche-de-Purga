@@ -940,19 +940,28 @@ export class PurgeGameEngine {
     // In online coop, disable AI bots so human players form the squad
     this.startNewGame(seed, true, mapId, 0);
 
-    // Offset initial spawn slightly per squad slot so teammates don't overlap on Frame 1
+    // Offset initial spawn slightly per squad slot and resolve against walls so no teammate can spawn stuck
     const myIdx = Math.max(0, players.findIndex((pl) => pl.id === localId));
     const offsets: [number, number][] = [
       [0, 0],
-      [32, 0],
-      [-32, 0],
-      [0, 32],
+      [22, 0],
+      [-22, 0],
+      [0, 22],
     ];
     const [ox, oy] = offsets[myIdx % offsets.length];
     this.player.x += ox;
     this.player.y += oy;
+    resolveEntityAgainstWorld(
+      this.player,
+      this.map.walls,
+      this.map.doorways,
+      this.map.width,
+      this.map.height,
+      0.02
+    );
     this.camX = this.player.x;
     this.camY = this.player.y;
+    this.clearInputs();
 
     for (let i = 0; i < players.length; i++) {
       const pl = players[i];
@@ -2773,7 +2782,7 @@ export class PurgeGameEngine {
     window.addEventListener('keyup', this.onKeyUp);
     window.addEventListener('blur', this.onWindowBlur);
     window.addEventListener('wheel', this.onWheel, { passive: false });
-    this.canvas.addEventListener('mousemove', this.onMouseMove);
+    window.addEventListener('mousemove', this.onMouseMove);
     this.canvas.addEventListener('mousedown', this.onMouseDown);
     this.canvas.addEventListener('contextmenu', this.onContextMenu);
 
@@ -2788,7 +2797,7 @@ export class PurgeGameEngine {
     window.removeEventListener('keyup', this.onKeyUp);
     window.removeEventListener('blur', this.onWindowBlur);
     window.removeEventListener('wheel', this.onWheel);
-    this.canvas.removeEventListener('mousemove', this.onMouseMove);
+    window.removeEventListener('mousemove', this.onMouseMove);
     this.canvas.removeEventListener('mousedown', this.onMouseDown);
     this.canvas.removeEventListener('contextmenu', this.onContextMenu);
     this.resizeObserver?.disconnect();
@@ -2807,16 +2816,22 @@ export class PurgeGameEngine {
       (typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches) ||
       (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0);
     this.isMobileDevice = coarse && Math.min(window.innerWidth, window.innerHeight) <= 900;
-    this.dpr =
-      isAutomated || this.isMobileDevice ? 1 : Math.min(window.devicePixelRatio || 1, 1.5);
+    const rawDpr = window.devicePixelRatio || 1;
+    this.dpr = isAutomated
+      ? 1
+      : this.isMobileDevice
+        ? Math.min(rawDpr, 1.65)
+        : Math.min(rawDpr, 1.5);
 
     this.canvas.width = Math.floor(this.viewW * this.dpr);
     this.canvas.height = Math.floor(this.viewH * this.dpr);
     this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    this.ctx.imageSmoothingEnabled = true;
+    this.ctx.imageSmoothingQuality = 'high';
 
-    const lightScale = this.isMobileDevice ? 0.25 : 0.42;
-    this.lightCanvas.width = Math.max(200, Math.floor(this.viewW * lightScale));
-    this.lightCanvas.height = Math.max(150, Math.floor(this.viewH * lightScale));
+    const lightScale = this.isMobileDevice ? 0.42 : 0.48;
+    this.lightCanvas.width = Math.max(240, Math.floor(this.viewW * lightScale));
+    this.lightCanvas.height = Math.max(160, Math.floor(this.viewH * lightScale));
     this.rebuildVignetteCanvas();
   }
 

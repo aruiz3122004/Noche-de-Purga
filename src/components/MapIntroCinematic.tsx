@@ -9,7 +9,7 @@ interface MapIntroCinematicProps {
   onFinish: () => void;
 }
 
-const SLIDE_DURATION_MS = 6500;
+const SLIDE_DURATION_MS = 11500;
 
 const SceneBackdrop: React.FC<{ theme: 'city' | 'jungle' | 'factory'; accent: string }> = ({
   theme,

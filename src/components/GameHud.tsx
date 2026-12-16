@@ -817,7 +817,7 @@ export const GameHud: React.FC<GameHudProps> = ({
             )}
           </div>
 
-          <div className="pointer-events-auto flex items-center gap-1.5 sm:gap-2 pt-0.5">
+          <div className="pointer-events-auto flex items-center gap-2 pt-0.5">
             {isTouchLayout && (
               <button
                 type="button"
@@ -828,9 +828,9 @@ export const GameHud: React.FC<GameHudProps> = ({
                   e.currentTarget.blur();
                   onSetMapExpanded(!mapExpanded);
                 }}
-                className="w-9 h-9 rounded-full bg-zinc-700/75 border border-white/25 text-zinc-100 flex items-center justify-center cursor-pointer shadow-[0_4px_12px_rgba(0,0,0,0.65)]"
+                className="w-11 h-11 rounded-full bg-zinc-700/80 border border-white/25 text-zinc-100 flex items-center justify-center cursor-pointer shadow-[0_4px_12px_rgba(0,0,0,0.65)]"
               >
-                <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2">
+                <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth="2">
                   <polygon points="3 6 9 3 15 6 21 3 21 18 15 21 9 18 3 21" />
                   <line x1="9" y1="3" x2="9" y2="18" />
                   <line x1="15" y1="6" x2="15" y2="21" />
@@ -848,11 +848,11 @@ export const GameHud: React.FC<GameHudProps> = ({
               }}
               className={
                 isTouchLayout
-                  ? 'w-9 h-9 rounded-full bg-zinc-700/75 border border-white/25 text-zinc-100 flex items-center justify-center cursor-pointer shadow-[0_4px_12px_rgba(0,0,0,0.65)]'
+                  ? 'w-11 h-11 rounded-full bg-zinc-700/80 border border-white/25 text-zinc-100 flex items-center justify-center cursor-pointer shadow-[0_4px_12px_rgba(0,0,0,0.65)]'
                   : 'p-1.5 text-white/75 hover:text-white cursor-pointer drop-shadow-[0_2px_6px_rgba(0,0,0,0.95)]'
               }
             >
-              <svg viewBox="0 0 24 24" className="w-4 h-4 sm:w-5 sm:h-5" fill="none" stroke="currentColor" strokeWidth="1.9">
+              <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth="1.9">
                 <path d="M11 5L6 9H2v6h4l5 4V5z" />
                 {hud.muted ? (
                   <path d="M23 9l-6 6M17 9l6 6" stroke="#dc2626" />
@@ -872,11 +872,11 @@ export const GameHud: React.FC<GameHudProps> = ({
               }}
               className={
                 isTouchLayout
-                  ? 'w-9 h-9 rounded-full bg-zinc-700/75 border border-white/25 text-zinc-100 flex items-center justify-center cursor-pointer shadow-[0_4px_12px_rgba(0,0,0,0.65)]'
+                  ? 'w-11 h-11 rounded-full bg-zinc-700/80 border border-white/25 text-zinc-100 flex items-center justify-center cursor-pointer shadow-[0_4px_12px_rgba(0,0,0,0.65)]'
                   : 'p-1.5 text-white/75 hover:text-white cursor-pointer drop-shadow-[0_2px_6px_rgba(0,0,0,0.95)]'
               }
             >
-              <svg viewBox="0 0 24 24" className="w-4 h-4 sm:w-5 sm:h-5" fill="currentColor">
+              <svg viewBox="0 0 24 24" className="w-5 h-5" fill="currentColor">
                 <rect x="6" y="5" width="3.5" height="14" rx="0.8" />
                 <rect x="14.5" y="5" width="3.5" height="14" rx="0.8" />
               </svg>
@@ -1128,13 +1128,13 @@ export const GameHud: React.FC<GameHudProps> = ({
                   onLostPointerCapture={handleStickUp}
                   aria-label="Joystick táctil"
                   className={`pointer-events-auto relative rounded-full border border-white/30 bg-zinc-900/65 flex items-center justify-center touch-none shadow-[0_4px_14px_rgba(0,0,0,0.6)] ${
-                    isCompactLandscape ? 'w-[96px] h-[96px]' : 'w-24 h-24'
+                    isCompactLandscape ? 'w-[114px] h-[114px]' : 'w-[120px] h-[120px]'
                   }`}
                 >
-                  <div className="w-9 h-9 rounded-full border border-white/15" />
+                  <div className="w-11 h-11 rounded-full border border-white/15" />
                   <div
                     ref={stickKnobRef}
-                    className="absolute w-11 h-11 rounded-full bg-zinc-200/85 border-2 border-zinc-900 shadow-lg pointer-events-none will-change-transform"
+                    className="absolute w-12 h-12 rounded-full bg-zinc-200/85 border-2 border-zinc-900 shadow-lg pointer-events-none will-change-transform"
                     style={{
                       transform: 'translate3d(0px, 0px, 0)',
                     }}
@@ -1152,7 +1152,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                 className="pointer-events-auto flex flex-col items-end gap-2 pr-1 pb-0.5"
               >
                 {/* Upper Utility Row: Cameras (when available), Inventory, Reload (contextual), Flashlight, Cycle Weapon */}
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2.5">
                   {hud.canUseCctv && (
                     <button
                       type="button"
@@ -1160,9 +1160,9 @@ export const GameHud: React.FC<GameHudProps> = ({
                       aria-label="Cámaras"
                       data-mobile-btn="cctv"
                       {...bindMultiTouch('cctv', onToggleCctv)}
-                      className={`${circleBtnBase} w-11 h-11`}
+                      className={`${circleBtnBase} w-[50px] h-[50px]`}
                     >
-                      <Camera className="w-5 h-5" />
+                      <Camera className="w-6 h-6" />
                     </button>
                   )}
 
@@ -1172,9 +1172,9 @@ export const GameHud: React.FC<GameHudProps> = ({
                     aria-label="Inventario"
                     data-mobile-btn="inventory"
                     {...bindMultiTouch('inventory', onOpenInventory)}
-                    className={`${circleBtnBase} w-11 h-11`}
+                    className={`${circleBtnBase} w-[50px] h-[50px]`}
                   >
-                    <Backpack className="w-5 h-5" />
+                    <Backpack className="w-6 h-6" />
                   </button>
 
                   {(canReload || hud.reloading) && (
@@ -1184,11 +1184,11 @@ export const GameHud: React.FC<GameHudProps> = ({
                       aria-label="Recargar"
                       data-mobile-btn="reload"
                       {...bindMultiTouch('reload', onReload)}
-                      className={`${circleBtnBase} w-11 h-11 ${
+                      className={`${circleBtnBase} w-[50px] h-[50px] ${
                         needsReloadAlert ? 'ring-2 ring-amber-300 animate-pulse' : ''
                       }`}
                     >
-                      <RotateCw className={`w-5 h-5 ${hud.reloading ? 'animate-spin' : ''}`} />
+                      <RotateCw className={`w-6 h-6 ${hud.reloading ? 'animate-spin' : ''}`} />
                     </button>
                   )}
 
@@ -1198,11 +1198,11 @@ export const GameHud: React.FC<GameHudProps> = ({
                     aria-label="Linterna"
                     data-mobile-btn="flashlight"
                     {...bindMultiTouch('flashlight', onToggleFlashlight)}
-                    className={`${circleBtnBase} w-11 h-11 ${
+                    className={`${circleBtnBase} w-[50px] h-[50px] ${
                       hud.flashlightOn ? 'ring-2 ring-white/80 text-white' : 'text-zinc-300/80'
                     }`}
                   >
-                    <Flashlight className="w-5 h-5" />
+                    <Flashlight className="w-6 h-6" />
                   </button>
 
                   <button
@@ -1211,11 +1211,11 @@ export const GameHud: React.FC<GameHudProps> = ({
                     aria-label="Cambiar arma"
                     data-mobile-btn="cycle-weapon"
                     {...bindMultiTouch('cycle-weapon', onCycleWeapon)}
-                    className={`${circleBtnBase} w-12 h-12 relative`}
+                    className={`${circleBtnBase} w-[54px] h-[54px] relative`}
                   >
-                    <RefreshCw className="w-5 h-5" />
+                    <RefreshCw className="w-6 h-6" />
                     {activeWeaponSlot && (
-                      <span className="absolute -bottom-1 px-1 rounded-full bg-zinc-900/90 border border-white/25 font-mono-tabular text-[9px] font-bold text-white leading-tight">
+                      <span className="absolute -bottom-1 px-1.5 rounded-full bg-zinc-900/90 border border-white/25 font-mono-tabular text-[10px] font-bold text-white leading-tight">
                         {activeWeaponSlot.counter}
                       </span>
                     )}
@@ -1223,7 +1223,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                 </div>
 
                 {/* Primary Thumb Arc Row: Sprint (hold), Action/Interact, and Large Primary Attack */}
-                <div className="flex items-end gap-2.5">
+                <div className="flex items-end gap-3">
                   <button
                     type="button"
                     tabIndex={-1}
@@ -1233,11 +1233,11 @@ export const GameHud: React.FC<GameHudProps> = ({
                     onPointerUp={handleSprintUp}
                     onPointerCancel={handleSprintUp}
                     onLostPointerCapture={handleSprintUp}
-                    className={`${circleBtnBase} w-12 h-12 ${
+                    className={`${circleBtnBase} w-14 h-14 ${
                       sprintActive ? 'bg-zinc-500/90 ring-2 ring-[#dc2626]' : ''
                     }`}
                   >
-                    <Footprints className="w-5 h-5" />
+                    <Footprints className="w-6 h-6" />
                   </button>
 
                   <button
@@ -1246,11 +1246,11 @@ export const GameHud: React.FC<GameHudProps> = ({
                     aria-label="Acción"
                     data-mobile-btn="interact"
                     {...bindMultiTouch('interact', onInteract)}
-                    className={`${circleBtnBase} w-14 h-14 ${
+                    className={`${circleBtnBase} w-16 h-16 ${
                       hud.prompt ? 'ring-2 ring-white bg-zinc-600/85' : ''
                     }`}
                   >
-                    <Hand className="w-6 h-6" />
+                    <Hand className="w-7 h-7" />
                   </button>
 
                   <button
@@ -1259,12 +1259,12 @@ export const GameHud: React.FC<GameHudProps> = ({
                     aria-label="Atacar"
                     data-mobile-btn="attack"
                     {...bindMultiTouch('attack', onAttack)}
-                    className={`${circleBtnBase} w-16 h-16 ring-2 ring-[#dc2626]/80 bg-zinc-700/85`}
+                    className={`${circleBtnBase} w-[74px] h-[74px] ring-2 ring-[#dc2626]/80 bg-zinc-700/85`}
                   >
                     {hud.equippedWeapon === 'flash' ? (
-                      <Sparkles className="w-7 h-7 text-amber-200" />
+                      <Sparkles className="w-8 h-8 text-amber-200" />
                     ) : (
-                      <Crosshair className="w-7 h-7" />
+                      <Crosshair className="w-8 h-8" />
                     )}
                   </button>
                 </div>
