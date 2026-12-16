@@ -5,6 +5,8 @@ import {
   castLightRay,
   dist,
   hasLineOfSight,
+  hasUnobstructedMeleePath,
+  prebuildSpatialWallIndex,
   resolveActorPropCollision,
   resolveCircleRect,
   resolveEntityAgainstWorld,
@@ -2080,6 +2082,102 @@ test('Pre-map story cinematics, showIntroCinematic toggle, and Bengala rename', 
   const invRes = useInventoryItem(p, 'map_light');
   assert.equal(invRes.activatedMapLight, true);
   assert.ok(invRes.banner?.includes('Bengala'), 'Inventory banner must use renamed item Bengala');
+});
+
+test('SpatialWallIndex: fast grid collision, LoS, melee path, raycast & carveWallBreach invalidation', () => {
+  for (const map of [generateNeighborhoodMap(1337), generateJungleMap(1337), generateFactoryMap(1337)]) {
+    const idx = prebuildSpatialWallIndex(map.walls);
+    assert.ok(idx.cols >= 40 && idx.rows >= 30, `${map.mapId} spatial index covers full world`);
+
+    // Pick a long Floor-0 horizontal building wall and verify LoS/melee/collision block across it
+    const wall = map.walls.find((w) => w.floor === 0 && w.blocksLight && w.w >= 140 && w.h <= 24);
+    assert.ok(wall, `${map.mapId} should have a Floor-0 building wall`);
+
+    const midX = wall.x + wall.w * 0.5;
+    const northY = wall.y - 40;
+    const southY = wall.y + wall.h + 40;
+
+    assert.equal(hasLineOfSight(midX, northY, midX, southY, map.walls, map.doorways, 0), false);
+    assert.equal(hasUnobstructedMeleePath(midX, northY, midX, southY, map.walls, map.doorways, 0), false);
+
+    const rayHit = castLightRay(midX, northY, Math.PI * 0.5, 160, map.walls, map.doorways, 0);
+    assert.ok(rayHit.y <= wall.y + 1, 'Light ray must stop at wall edge');
+
+    const actor = { x: midX, y: wall.y + wall.h * 0.5, vx: 0, vy: 0, radius: 14, floor: 0 as const };
+    const hit = resolveEntityAgainstWorld(actor, map.walls, map.doorways, map.width, map.height);
+    assert.equal(hit, true, 'Entity overlapping wall must collide via SpatialWallIndex');
+
+    // Carve breach through the wall and verify SpatialWallIndex invalidates immediately
+    const carved = carveWallBreach(map.walls, wall.id, midX, wall.y + wall.h * 0.5, 80);
+    assert.equal(carved, true);
+    assert.equal(
+      hasLineOfSight(midX, northY, midX, southY, map.walls, map.doorways, 0),
+      true,
+      'LoS must pass straight through carved breach after spatial index invalidation'
+    );
+    assert.equal(
+      hasUnobstructedMeleePath(midX, northY, midX, southY, map.walls, map.doorways, 0),
+      true,
+      'Melee path must pass through carved breach'
+    );
+  }
+});
+
+test('Rasterized buildNavGrid & zero-GC binary-heap findNavPath are fast and accurate', () => {
+  for (const map of [generateNeighborhoodMap(4242), generateJungleMap(4242), generateFactoryMap(4242)]) {
+    const t0 = performance.now();
+    const grid = buildNavGrid(map, 120);
+    const elapsedMs = performance.now() - t0;
+    assert.ok(elapsedMs < 25, `${map.mapId} rasterized buildNavGrid should complete quickly (took ${elapsedMs.toFixed(2)}ms)`);
+    assert.ok(grid.blocked.some((v) => v === 1), `${map.mapId} navGrid should mark wall cells blocked`);
+
+    const path = findNavPath(grid, map.playerSpawn.x, map.playerSpawn.y, map.width * 0.5, map.height * 0.5, 220);
+    assert.ok(path.length > 0, `${map.mapId} zero-GC A* must return a valid waypoint list`);
+  }
+});
+
+test('movePlayerInVent: La Factoría Ducto Cámaras moves freely left, down, and right without getting stuck', () => {
+  const map = generateFactoryMap(7777);
+  const camVent = map.vents.find((v) => v.id === 'vent_camaras');
+  assert.ok(camVent, 'vent_camaras must exist in La Factoría');
+
+  // Test starting exactly on the junction and at slightly offset positions, pressing LEFT (-1, 0)
+  for (const [ox, oy] of [
+    [0, 0],
+    [5, 0],
+    [0, 5],
+    [-3, 1],
+  ]) {
+    const p = makeTestPlayer(camVent.x + ox, camVent.y + oy, 0);
+    p.inVent = true;
+    for (let i = 0; i < 60; i++) {
+      movePlayerInVent(p, map, -1, 0, 1 / 60);
+    }
+    assert.ok(
+      p.x < camVent.x - 150,
+      `From offset (${ox},${oy}) pressing LEFT must travel along west duct (ended at x=${p.x.toFixed(1)})`
+    );
+  }
+
+  // Test pressing RIGHT (1, 0)
+  {
+    const p = makeTestPlayer(camVent.x, camVent.y, 0);
+    p.inVent = true;
+    for (let i = 0; i < 60; i++) {
+      movePlayerInVent(p, map, 1, 0, 1 / 60);
+    }
+    assert.ok(p.x > camVent.x + 150, `Pressing RIGHT must travel along east duct (ended at x=${p.x.toFixed(1)})`);
+  }
+
+  // Test pressing DOWN (0, 1)
+  {
+    const p = makeTestPlayer(camVent.x, camVent.y, 0);
+    p.inVent = true;
+    for (let i = 0; i < 60; i++) {
+      movePlayerInVent(p, map, 0, 1, 1 / 60);
+    }
+    assert.ok(p.y > camVent.y + 150, `Pressing DOWN must travel along south duct (ended at y=${p.y.toFixed(1)})`);
+  }
 });
 
 

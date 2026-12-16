@@ -157,6 +157,11 @@ export interface WorldSnapshotPayload {
   breakers?: SyncedBreakerState[];
   collectedPickupIds?: string[];
   solvedPuzzleIds?: string[];
+  collectedStationIds?: string[];
+  installedPartIds?: string[];
+  searchedLockerIds?: string[];
+  hasSignalActivated?: boolean;
+  factoryPowerOn?: boolean;
 }
 
 export interface PlayerDamagedPayload {
@@ -209,7 +214,12 @@ export interface WorldEventPayload {
     | 'melee_swing'
     | 'wall_breach'
     | 'boss_stomp'
-    | 'supply_drop_taken';
+    | 'supply_drop_taken'
+    | 'resource_stash_taken'
+    | 'evac_signal_activated'
+    | 'power_plant_restarted'
+    | 'locker_searched'
+    | 'team_escaped';
   targetId?: string;
   amount?: number;
   x?: number;

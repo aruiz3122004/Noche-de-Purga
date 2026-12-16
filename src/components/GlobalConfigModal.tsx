@@ -355,20 +355,6 @@ export const GlobalConfigModal: React.FC<GlobalConfigModalProps> = ({
                 <div className="flex items-center gap-5">
                   <button
                     type="button"
-                    role="switch"
-                    aria-checked={config.showIntroCinematic}
-                    data-testid="toggle-cinematic-config"
-                    onClick={(e) => {
-                      e.currentTarget.blur();
-                      onChange({ ...config, showIntroCinematic: !config.showIntroCinematic });
-                    }}
-                    className="inline-flex items-center gap-2 font-hud text-xs uppercase tracking-[0.14em] text-white/75 hover:text-white cursor-pointer outline-none"
-                  >
-                    <span>Cinemática</span>
-                    <ToggleSlider checked={config.showIntroCinematic} />
-                  </button>
-                  <button
-                    type="button"
                     data-testid="reset-keybinds-btn"
                     onClick={(e) => {
                       e.currentTarget.blur();

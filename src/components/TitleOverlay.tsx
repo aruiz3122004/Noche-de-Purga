@@ -11,8 +11,6 @@ interface TitleOverlayProps {
   onSelectCompanions: (count: number) => void;
   difficulty: DifficultyLevel;
   onSelectDifficulty: (d: DifficultyLevel) => void;
-  showIntroCinematic: boolean;
-  onToggleIntroCinematic: (enabled: boolean) => void;
   keybinds: KeyBindings;
   onOpenConfig: () => void;
   onOpenWiki: () => void;
@@ -41,8 +39,6 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
   onSelectCompanions,
   difficulty,
   onSelectDifficulty,
-  showIntroCinematic,
-  onToggleIntroCinematic,
   keybinds,
   onOpenConfig,
   onOpenWiki,
@@ -299,36 +295,6 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                         );
                       })}
                     </div>
-                  </div>
-
-                  {/* CINEMÁTICA DE HISTORIA TOGGLE */}
-                  <div className="flex items-center gap-4">
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={showIntroCinematic}
-                      data-testid="toggle-cinematic-setup"
-                      onClick={() => onToggleIntroCinematic(!showIntroCinematic)}
-                      className="inline-flex items-center gap-3 cursor-pointer group outline-none"
-                    >
-                      <span
-                        aria-hidden="true"
-                        className={`relative inline-flex h-5 w-10 shrink-0 items-center rounded-full transition-colors duration-200 ${
-                          showIntroCinematic
-                            ? 'bg-[#22c55e] shadow-[0_0_10px_rgba(34,197,94,0.45)]'
-                            : 'bg-white/18 border border-white/15'
-                        }`}
-                      >
-                        <span
-                          className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow transition-transform duration-200 ${
-                            showIntroCinematic ? 'translate-x-[21px]' : 'translate-x-[3px] opacity-70'
-                          }`}
-                        />
-                      </span>
-                      <span className="font-hud text-xs sm:text-sm uppercase tracking-[0.16em] text-white/85 group-hover:text-white hud-text-shadow">
-                        Historia introductoria
-                      </span>
-                    </button>
                   </div>
 
                   {/* ACTIONS */}

@@ -34,6 +34,107 @@ export function pointInRect(x: number, y: number, r: Rect): boolean {
   return x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h;
 }
 
+// ==================== SPATIAL HASH GRID FOR FAST WALL QUERIES ====================
+
+const SPATIAL_CELL_SIZE = 250;
+const SPATIAL_MIN_WALLS = 25;
+
+export interface SpatialWallIndex {
+  cellSize: number;
+  cols: number;
+  rows: number;
+  floor0: (number[] | undefined)[];
+  floor1: (number[] | undefined)[];
+  seenStamp: Int32Array;
+  stamp: number;
+  lastLength: number;
+  firstWall: Wall | undefined;
+  lastWall: Wall | undefined;
+}
+
+const wallIndexCache = new WeakMap<Wall[], SpatialWallIndex>();
+
+export function invalidateSpatialWallIndex(walls: Wall[]): void {
+  wallIndexCache.delete(walls);
+}
+
+export function prebuildSpatialWallIndex(walls: Wall[]): SpatialWallIndex {
+  const cellSize = SPATIAL_CELL_SIZE;
+  let maxX = 10000;
+  let maxY = 7500;
+  for (let i = 0; i < walls.length; i++) {
+    const w = walls[i];
+    const rx = w.x + w.w;
+    const ry = w.y + w.h;
+    if (rx > maxX) maxX = rx;
+    if (ry > maxY) maxY = ry;
+  }
+  const cols = Math.max(1, Math.ceil(maxX / cellSize));
+  const rows = Math.max(1, Math.ceil(maxY / cellSize));
+  const totalCells = cols * rows;
+  const floor0: number[][] = new Array(totalCells);
+  const floor1: number[][] = new Array(totalCells);
+
+  for (let i = 0; i < walls.length; i++) {
+    const w = walls[i];
+    const buckets = w.floor === 1 ? floor1 : floor0;
+    const c0 = clamp(Math.floor(w.x / cellSize), 0, cols - 1);
+    const c1 = clamp(Math.floor((w.x + w.w) / cellSize), 0, cols - 1);
+    const r0 = clamp(Math.floor(w.y / cellSize), 0, rows - 1);
+    const r1 = clamp(Math.floor((w.y + w.h) / cellSize), 0, rows - 1);
+    for (let r = r0; r <= r1; r++) {
+      const rowOff = r * cols;
+      for (let c = c0; c <= c1; c++) {
+        const cellIdx = rowOff + c;
+        let bucket = buckets[cellIdx];
+        if (!bucket) {
+          bucket = [];
+          buckets[cellIdx] = bucket;
+        }
+        bucket.push(i);
+      }
+    }
+  }
+
+  const index: SpatialWallIndex = {
+    cellSize,
+    cols,
+    rows,
+    floor0,
+    floor1,
+    seenStamp: new Int32Array(Math.max(walls.length + 16, 64)),
+    stamp: 0,
+    lastLength: walls.length,
+    firstWall: walls[0],
+    lastWall: walls[walls.length - 1],
+  };
+  wallIndexCache.set(walls, index);
+  return index;
+}
+
+export function getSpatialWallIndex(walls: Wall[]): SpatialWallIndex {
+  const cached = wallIndexCache.get(walls);
+  if (
+    cached &&
+    cached.lastLength === walls.length &&
+    cached.firstWall === walls[0] &&
+    cached.lastWall === walls[walls.length - 1]
+  ) {
+    return cached;
+  }
+  return prebuildSpatialWallIndex(walls);
+}
+
+function nextQueryStamp(idx: SpatialWallIndex): number {
+  let s = idx.stamp + 1;
+  if (s >= 0x7ffffff0) {
+    idx.seenStamp.fill(0);
+    s = 1;
+  }
+  idx.stamp = s;
+  return s;
+}
+
 /**
  * Resolves a circle overlapping an axis-aligned rectangle (wall/car/barricade).
  * Returns smooth push vector { dx, dy, hit, nx, ny }.
@@ -90,30 +191,79 @@ export function resolveEntityAgainstWorld(
 ): boolean {
   let collided = false;
   const floor: FloorLevel = entity.floor ?? 0;
+  const useGrid = walls.length >= SPATIAL_MIN_WALLS;
+  const wallIdx = useGrid ? getSpatialWallIndex(walls) : null;
+  const buckets: (number[] | undefined)[] | null = wallIdx
+    ? floor === 1
+      ? wallIdx.floor1
+      : wallIdx.floor0
+    : null;
 
   for (let iter = 0; iter < 3; iter++) {
-    for (let i = 0; i < walls.length; i++) {
-      const w = walls[i];
-      if (w.floor !== floor) continue;
-      if (
-        entity.x + entity.radius < w.x ||
-        entity.x - entity.radius > w.x + w.w ||
-        entity.y + entity.radius < w.y ||
-        entity.y - entity.radius > w.y + w.h
-      ) {
-        continue;
-      }
-      const res = resolveCircleRect(entity.x, entity.y, entity.radius, w);
-      if (res.hit) {
-        entity.x += res.dx;
-        entity.y += res.dy;
-        const vn = entity.vx * res.nx + entity.vy * res.ny;
-        if (vn < 0) {
-          // Preserve tangential velocity smoothly so scraping along walls & doorways feels silky
-          entity.vx -= (1 + restitution) * vn * res.nx;
-          entity.vy -= (1 + restitution) * vn * res.ny;
+    if (wallIdx && buckets) {
+      const stamp = nextQueryStamp(wallIdx);
+      const cs = wallIdx.cellSize;
+      const cols = wallIdx.cols;
+      const c0 = clamp(Math.floor((entity.x - entity.radius) / cs), 0, cols - 1);
+      const c1 = clamp(Math.floor((entity.x + entity.radius) / cs), 0, cols - 1);
+      const r0 = clamp(Math.floor((entity.y - entity.radius) / cs), 0, wallIdx.rows - 1);
+      const r1 = clamp(Math.floor((entity.y + entity.radius) / cs), 0, wallIdx.rows - 1);
+      for (let r = r0; r <= r1; r++) {
+        const rowOff: number = r * cols;
+        for (let c = c0; c <= c1; c++) {
+          const bucket: number[] | undefined = buckets[rowOff + c];
+          if (!bucket) continue;
+          for (let bi = 0; bi < bucket.length; bi++) {
+            const wi = bucket[bi];
+            if (wallIdx.seenStamp[wi] === stamp) continue;
+            wallIdx.seenStamp[wi] = stamp;
+            const w = walls[wi];
+            if (
+              entity.x + entity.radius < w.x ||
+              entity.x - entity.radius > w.x + w.w ||
+              entity.y + entity.radius < w.y ||
+              entity.y - entity.radius > w.y + w.h
+            ) {
+              continue;
+            }
+            const res = resolveCircleRect(entity.x, entity.y, entity.radius, w);
+            if (res.hit) {
+              entity.x += res.dx;
+              entity.y += res.dy;
+              const vn = entity.vx * res.nx + entity.vy * res.ny;
+              if (vn < 0) {
+                entity.vx -= (1 + restitution) * vn * res.nx;
+                entity.vy -= (1 + restitution) * vn * res.ny;
+              }
+              collided = true;
+            }
+          }
         }
-        collided = true;
+      }
+    } else {
+      for (let i = 0; i < walls.length; i++) {
+        const w = walls[i];
+        if (w.floor !== floor) continue;
+        if (
+          entity.x + entity.radius < w.x ||
+          entity.x - entity.radius > w.x + w.w ||
+          entity.y + entity.radius < w.y ||
+          entity.y - entity.radius > w.y + w.h
+        ) {
+          continue;
+        }
+        const res = resolveCircleRect(entity.x, entity.y, entity.radius, w);
+        if (res.hit) {
+          entity.x += res.dx;
+          entity.y += res.dy;
+          const vn = entity.vx * res.nx + entity.vy * res.ny;
+          if (vn < 0) {
+            // Preserve tangential velocity smoothly so scraping along walls & doorways feels silky
+            entity.vx -= (1 + restitution) * vn * res.nx;
+            entity.vy -= (1 + restitution) * vn * res.ny;
+          }
+          collided = true;
+        }
       }
     }
 
@@ -369,11 +519,38 @@ export function hasLineOfSight(
   const minY = Math.min(ay, by);
   const maxY = Math.max(ay, by);
 
-  for (let i = 0; i < walls.length; i++) {
-    const w = walls[i];
-    if (w.floor !== floor || !w.blocksLight) continue;
-    if (w.x > maxX || w.x + w.w < minX || w.y > maxY || w.y + w.h < minY) continue;
-    if (segmentIntersectsRect(ax, ay, bx, by, w) !== null) return false;
+  if (walls.length >= SPATIAL_MIN_WALLS) {
+    const wallIdx = getSpatialWallIndex(walls);
+    const buckets = floor === 1 ? wallIdx.floor1 : wallIdx.floor0;
+    const stamp = nextQueryStamp(wallIdx);
+    const cs = wallIdx.cellSize;
+    const c0 = clamp(Math.floor(minX / cs), 0, wallIdx.cols - 1);
+    const c1 = clamp(Math.floor(maxX / cs), 0, wallIdx.cols - 1);
+    const r0 = clamp(Math.floor(minY / cs), 0, wallIdx.rows - 1);
+    const r1 = clamp(Math.floor(maxY / cs), 0, wallIdx.rows - 1);
+    for (let r = r0; r <= r1; r++) {
+      const rowOff = r * wallIdx.cols;
+      for (let c = c0; c <= c1; c++) {
+        const bucket = buckets[rowOff + c];
+        if (!bucket) continue;
+        for (let bi = 0; bi < bucket.length; bi++) {
+          const wi = bucket[bi];
+          if (wallIdx.seenStamp[wi] === stamp) continue;
+          wallIdx.seenStamp[wi] = stamp;
+          const w = walls[wi];
+          if (!w.blocksLight) continue;
+          if (w.x > maxX || w.x + w.w < minX || w.y > maxY || w.y + w.h < minY) continue;
+          if (segmentIntersectsRect(ax, ay, bx, by, w) !== null) return false;
+        }
+      }
+    }
+  } else {
+    for (let i = 0; i < walls.length; i++) {
+      const w = walls[i];
+      if (w.floor !== floor || !w.blocksLight) continue;
+      if (w.x > maxX || w.x + w.w < minX || w.y > maxY || w.y + w.h < minY) continue;
+      if (segmentIntersectsRect(ax, ay, bx, by, w) !== null) return false;
+    }
   }
 
   for (let i = 0; i < doorways.length; i++) {
@@ -405,11 +582,37 @@ export function hasUnobstructedMeleePath(
   const minY = Math.min(ay, by);
   const maxY = Math.max(ay, by);
 
-  for (let i = 0; i < walls.length; i++) {
-    const w = walls[i];
-    if (w.floor !== floor) continue;
-    if (w.x > maxX || w.x + w.w < minX || w.y > maxY || w.y + w.h < minY) continue;
-    if (segmentIntersectsRect(ax, ay, bx, by, w) !== null) return false;
+  if (walls.length >= SPATIAL_MIN_WALLS) {
+    const wallIdx = getSpatialWallIndex(walls);
+    const buckets = floor === 1 ? wallIdx.floor1 : wallIdx.floor0;
+    const stamp = nextQueryStamp(wallIdx);
+    const cs = wallIdx.cellSize;
+    const c0 = clamp(Math.floor(minX / cs), 0, wallIdx.cols - 1);
+    const c1 = clamp(Math.floor(maxX / cs), 0, wallIdx.cols - 1);
+    const r0 = clamp(Math.floor(minY / cs), 0, wallIdx.rows - 1);
+    const r1 = clamp(Math.floor(maxY / cs), 0, wallIdx.rows - 1);
+    for (let r = r0; r <= r1; r++) {
+      const rowOff = r * wallIdx.cols;
+      for (let c = c0; c <= c1; c++) {
+        const bucket = buckets[rowOff + c];
+        if (!bucket) continue;
+        for (let bi = 0; bi < bucket.length; bi++) {
+          const wi = bucket[bi];
+          if (wallIdx.seenStamp[wi] === stamp) continue;
+          wallIdx.seenStamp[wi] = stamp;
+          const w = walls[wi];
+          if (w.x > maxX || w.x + w.w < minX || w.y > maxY || w.y + w.h < minY) continue;
+          if (segmentIntersectsRect(ax, ay, bx, by, w) !== null) return false;
+        }
+      }
+    }
+  } else {
+    for (let i = 0; i < walls.length; i++) {
+      const w = walls[i];
+      if (w.floor !== floor) continue;
+      if (w.x > maxX || w.x + w.w < minX || w.y > maxY || w.y + w.h < minY) continue;
+      if (segmentIntersectsRect(ax, ay, bx, by, w) !== null) return false;
+    }
   }
 
   for (let i = 0; i < doorways.length; i++) {
@@ -443,12 +646,40 @@ export function castLightRay(
   const minY = Math.min(oy, ey);
   const maxY = Math.max(oy, ey);
 
-  for (let i = 0; i < walls.length; i++) {
-    const w = walls[i];
-    if (w.floor !== floor || !w.blocksLight) continue;
-    if (w.x > maxX || w.x + w.w < minX || w.y > maxY || w.y + w.h < minY) continue;
-    const t = segmentIntersectsRect(ox, oy, ex, ey, w);
-    if (t !== null && t < bestT) bestT = t;
+  if (walls.length >= SPATIAL_MIN_WALLS) {
+    const wallIdx = getSpatialWallIndex(walls);
+    const buckets = floor === 1 ? wallIdx.floor1 : wallIdx.floor0;
+    const stamp = nextQueryStamp(wallIdx);
+    const cs = wallIdx.cellSize;
+    const c0 = clamp(Math.floor(minX / cs), 0, wallIdx.cols - 1);
+    const c1 = clamp(Math.floor(maxX / cs), 0, wallIdx.cols - 1);
+    const r0 = clamp(Math.floor(minY / cs), 0, wallIdx.rows - 1);
+    const r1 = clamp(Math.floor(maxY / cs), 0, wallIdx.rows - 1);
+    for (let r = r0; r <= r1; r++) {
+      const rowOff = r * wallIdx.cols;
+      for (let c = c0; c <= c1; c++) {
+        const bucket = buckets[rowOff + c];
+        if (!bucket) continue;
+        for (let bi = 0; bi < bucket.length; bi++) {
+          const wi = bucket[bi];
+          if (wallIdx.seenStamp[wi] === stamp) continue;
+          wallIdx.seenStamp[wi] = stamp;
+          const w = walls[wi];
+          if (!w.blocksLight) continue;
+          if (w.x > maxX || w.x + w.w < minX || w.y > maxY || w.y + w.h < minY) continue;
+          const t = segmentIntersectsRect(ox, oy, ex, ey, w);
+          if (t !== null && t < bestT) bestT = t;
+        }
+      }
+    }
+  } else {
+    for (let i = 0; i < walls.length; i++) {
+      const w = walls[i];
+      if (w.floor !== floor || !w.blocksLight) continue;
+      if (w.x > maxX || w.x + w.w < minX || w.y > maxY || w.y + w.h < minY) continue;
+      const t = segmentIntersectsRect(ox, oy, ex, ey, w);
+      if (t !== null && t < bestT) bestT = t;
+    }
   }
 
   for (let i = 0; i < doorways.length; i++) {
@@ -511,6 +742,7 @@ export function carveWallBreach(
   // Small walls, trees, cars, or furniture are shattered completely
   if (Math.max(w.w, w.h) <= gapWidth + minPiece) {
     walls.splice(idx, 1);
+    invalidateSpatialWallIndex(walls);
     return true;
   }
 
@@ -558,6 +790,7 @@ export function carveWallBreach(
   }
 
   walls.splice(idx, 1, ...replacements);
+  invalidateSpatialWallIndex(walls);
   return true;
 }
 

@@ -77,7 +77,7 @@ function useViewportLayout() {
   return layout;
 }
 
-export const GameHud: React.FC<GameHudProps> = ({
+export const GameHud: React.FC<GameHudProps> = React.memo(({
   hud,
   keybinds,
   mapExpanded,
@@ -1296,4 +1296,4 @@ export const GameHud: React.FC<GameHudProps> = ({
       </div>
     </div>
   );
-};
+});

@@ -46,12 +46,33 @@ import {
   lerpAngle,
   normalizeAngle,
   pointInRect,
+  prebuildSpatialWallIndex,
   resolveActorPropCollision,
   resolveEntityAgainstWorld,
   segmentHitsCircle,
   segmentIntersectsRect,
   stepPhysicsProps,
 } from './physics';
+import {
+  EntitySpriteCache,
+  SPRITE_SIZES,
+  StaticMapCache,
+  SurfacePatterns,
+  bakeAllStaticChunksSync,
+  bakeEntitySpriteCache,
+  bakeFloor0Chunk,
+  bakeStaticMinimapCanvas,
+  createEmptyStaticMapCache,
+  disposeStaticMapCache,
+  getInitialSpawnTiles,
+  getOrBakeTile,
+  getPickupSpriteKey,
+  rebakeDirtyChunks,
+} from './mapCache';
+import {
+  getPreloadedTacticalMapImage,
+  preloadTacticalMapImage,
+} from './tacticalMapAssets';
 import {
   GIGANTE_VISION_HALF_ANGLE,
   MATCH_TWISTS,
@@ -207,6 +228,17 @@ export class PurgeGameEngine {
   private factoryYardPattern: CanvasPattern | null = null;
   private factoryFloorPattern: CanvasPattern | null = null;
 
+  // Pre-baked chunked static map cache, entity sprite atlas & async loading state
+  private staticMapCache: StaticMapCache | null = null;
+  private entitySprites: EntitySpriteCache | null = null;
+  private preparingMatch = false;
+  private prepToken = 0;
+  private destroyed = false;
+  private cachedMinimapShelters: MinimapSnapshot['shelters'] = [];
+  private cachedMinimapTerminals: MinimapSnapshot['cameraTerminals'] = [];
+  private cachedMinimapVentTunnels: MinimapSnapshot['ventTunnels'] = [];
+  private cachedLockerRoomPos: { x: number; y: number } | null = null;
+
   private callbacks: EngineCallbacks;
   private audio = new HorrorAudio();
 
@@ -216,6 +248,14 @@ export class PurgeGameEngine {
   private viewW = 1280;
   private viewH = 720;
   private dpr = 1;
+  // Adaptive quality: 0 = best, 1 = reduced, 2 = minimum. Auto-adjusts from measured frame time.
+  private qualityLevel = 0;
+  private qualityInitialized = false;
+  private frameTimeEma = 16.7;
+  private slowAccum = 0;
+  private fastAccum = 0;
+  private qualityCooldown = 0;
+  private hudDirty = false;
 
   private mode: GameModeState = 'title';
   private difficulty: DifficultyLevel = 'normal';
@@ -303,6 +343,10 @@ export class PurgeGameEngine {
   private touchSprintHeld = false;
   private gamepadTracker = createGamepadTracker();
   private gamepadConnected = false;
+  private lastGamepadProbe = -1;
+  private lightFrameSkip = 0;
+  private snapKillerById = new Map<string, WorldSnapshotPayload['killers'][number]>();
+  private snapExistingIds = new Set<string>();
   private gamepadMoveVec = { x: 0, y: 0 };
   private gamepadAimAngle: number | null = null;
   private gamepadSprintHeld = false;
@@ -329,10 +373,13 @@ export class PurgeGameEngine {
       swingTimer?: number;
       swingDuration?: number;
       swingDir?: number;
+      history?: { t: number; x: number; y: number; f: number }[];
     }
   >();
   private killerTargets = new Map<string, { x: number; y: number; vx: number; vy: number; facing: number }>();
   private bossTarget: { x: number; y: number; vx: number; vy: number; facing: number } | null = null;
+  private killerTargetAge = new Map<string, number>();
+  private bossTargetAge = 0;
   private coopTotalKillersCount = 0;
   private spectating = false;
   private spectateTargetId: string | null = null;
@@ -650,7 +697,7 @@ export class PurgeGameEngine {
     this.map.pickups = filterPickupsByLootConfig(this.map.pickups, this.globalConfig.loot);
     this.navGrid = this.coopActive
       ? { cellSize: 120, cols: 0, rows: 0, blocked: new Uint8Array(0) }
-      : buildNavGrid(this.map, 120);
+      : buildNavGrid(this.map, 80);
     this.spawner = createSpawnerState(this.mapId);
     this.superBoss = createSuperBossState(this.mapId);
     this.companions = createCompanions(this.companionCount, this.map.playerSpawn, this.rng);
@@ -765,7 +812,7 @@ export class PurgeGameEngine {
       squashX: 1,
       squashY: 1,
     };
-    this.killers = createInitialKillers(this.map, this.difficulty);
+    this.killers = this.coopActive ? [] : createInitialKillers(this.map, this.difficulty);
     // Apply 2-4 player online cooperative difficulty scaling
     if (this.coopActive && this.coopPlayerCount > 1) {
       const coop = getCoopBalance(this.coopPlayerCount);
@@ -783,12 +830,21 @@ export class PurgeGameEngine {
     this.wallBreaches = [];
     this.workerClues = [];
     this.clueDropTimer = 4.5;
-    this.factoryPowerOn = true;
-    const outageBase = this.difficulty === 'pesadilla' ? 54 : this.difficulty === 'dificil' ? 88 : 132;
-    const coopOutageMult = this.coopActive && this.coopPlayerCount > 1
-      ? getCoopBalance(this.coopPlayerCount).bossCountdownMult
-      : 1;
-    this.factoryPowerOutageTimer = Math.round((outageBase + Math.floor(this.rng() * 28)) * coopOutageMult);
+    const isNightmare = this.difficulty === 'pesadilla';
+    this.factoryPowerOn = !isNightmare;
+    if (isNightmare) {
+      for (const b of this.map.breakers) {
+        b.powered = false;
+        b.outageTimer = 99999;
+      }
+      this.factoryPowerOutageTimer = 0;
+    } else {
+      const outageBase = this.difficulty === 'dificil' ? 72 : 360;
+      const coopOutageMult = this.coopActive && this.coopPlayerCount > 1
+        ? getCoopBalance(this.coopPlayerCount).bossCountdownMult
+        : 1;
+      this.factoryPowerOutageTimer = Math.round((outageBase + Math.floor(this.rng() * 30)) * coopOutageMult);
+    }
     this.factoryClueLevel = 0;
     this.finalAlertTriggered = false;
     this.finalAlertActive = false;
@@ -828,7 +884,330 @@ export class PurgeGameEngine {
     this.camX = this.player.x;
     this.camY = this.player.y;
     for (const p of this.particles) p.active = false;
+    this.rebuildStaticMinimapCacheData();
     this.callbacks.onOpenPuzzle?.(null);
+  }
+
+  private getSurfacePatterns(): SurfacePatterns {
+    return {
+      asphaltPattern: this.asphaltPattern,
+      grassPattern: this.grassPattern,
+      jungleGroundPattern: this.jungleGroundPattern,
+      dirtTrailPattern: this.dirtTrailPattern,
+      woodPattern: this.woodPattern,
+      jungleWoodPattern: this.jungleWoodPattern,
+      tilePattern: this.tilePattern,
+      factoryYardPattern: this.factoryYardPattern,
+      factoryFloorPattern: this.factoryFloorPattern,
+    };
+  }
+
+  private rebuildStaticMinimapCacheData(): void {
+    this.cachedMinimapShelters = this.map.shelters.map((s) => ({
+      id: s.id,
+      name: s.name,
+      shortName: s.shortName,
+      category: s.category,
+      sector: s.sector,
+      bounds: s.bounds,
+      hasSecondFloor: s.hasSecondFloor,
+      isCameraRoom: Boolean(s.isCameraRoom),
+    }));
+    this.cachedMinimapTerminals = this.map.cameraTerminals.map((t) => ({
+      id: t.id,
+      name: t.name,
+      sector: t.sector,
+      x: t.x,
+      y: t.y,
+    }));
+    const ventById = new Map<string, VentNode>();
+    for (const v of this.map.vents) ventById.set(v.id, v);
+    this.cachedMinimapVentTunnels = this.map.ventTunnels
+      .map((vt) => {
+        if (vt.points && vt.points.length >= 2) return { points: vt.points };
+        const a = ventById.get(vt.fromId);
+        const b = ventById.get(vt.toId);
+        if (!a || !b) return null;
+        return { points: [{ x: a.x, y: a.y }, { x: b.x, y: b.y }] };
+      })
+      .filter((t): t is { points: { x: number; y: number }[] } => t !== null);
+    const lr = this.map.shelters.find((s) => s.category === 'locker_room');
+    this.cachedLockerRoomPos = lr
+      ? { x: lr.bounds.x + lr.bounds.w * 0.5, y: lr.bounds.y + lr.bounds.h * 0.5 }
+      : null;
+  }
+
+  private nextAnimFrame(): Promise<void> {
+    return new Promise((resolve) => {
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => resolve());
+      } else {
+        window.setTimeout(resolve, 16);
+      }
+    });
+  }
+
+  private async waitForFontsReady(timeoutMs = 1200): Promise<void> {
+    const fonts = typeof document !== 'undefined' ? document.fonts : undefined;
+    if (!fonts?.ready) return;
+    await Promise.race([
+      fonts.ready.catch(() => undefined),
+      new Promise<void>((resolve) => window.setTimeout(resolve, timeoutMs)),
+    ]);
+  }
+
+  /**
+   * Frame-sliced async visual cache baker:
+   * Pre-decodes tactical map JPG, bakes all 20 Floor-0 chunks + occupied Floor-1 chunks,
+   * bakes all enemy/boss/pickup/badge sprites + static minimap canvas, and executes 1 GPU warm-up frame.
+   */
+  public async bakeVisualCachesAsync(
+    onProgress?: (progress: number, stage: string) => void,
+    startProgress = 0.08
+  ): Promise<boolean> {
+    const token = ++this.prepToken;
+    this.preparingMatch = true;
+    const isStale = () => token !== this.prepToken || this.destroyed;
+
+    const report = (p: number, stage: string) => {
+      if (!isStale()) onProgress?.(clamp(p, 0, 1), stage);
+    };
+
+    report(startProgress, 'Cargando fuentes y texturas del mapa...');
+    await this.nextAnimFrame();
+    if (isStale()) return false;
+
+    const [, tacticalImg] = await Promise.all([
+      this.waitForFontsReady(1200),
+      preloadTacticalMapImage(this.mapId),
+    ]);
+    if (isStale()) return false;
+
+    report(Math.max(startProgress, 0.24), 'Indexando geometría y colisiones...');
+    prebuildSpatialWallIndex(this.map.walls);
+    await this.nextAnimFrame();
+    if (isStale()) return false;
+
+    // Release previous match's offscreen tile canvases immediately to keep mobile RAM low
+    disposeStaticMapCache(this.staticMapCache);
+    const cache = createEmptyStaticMapCache(this.map, this.isMobileDevice);
+    const patterns = this.getSurfacePatterns();
+    const spawnTiles = getInitialSpawnTiles(cache, this.player.x, this.player.y);
+    const totalTiles = spawnTiles.length;
+
+    // Pre-bake the crisp 1.0x tile ring around player spawn (~16 MB VRAM total, zero blur on mobile!)
+    let doneTiles = 0;
+    let sliceStart = performance.now();
+    for (let i = 0; i < spawnTiles.length; i++) {
+      if (isStale()) {
+        disposeStaticMapCache(cache);
+        return false;
+      }
+      const t = spawnTiles[i];
+      bakeFloor0Chunk(cache, this.map, patterns, t.col, t.row);
+      doneTiles++;
+      const frac = 0.26 + (doneTiles / Math.max(1, totalTiles)) * 0.5;
+      if (performance.now() - sliceStart >= 7 || doneTiles === totalTiles) {
+        report(frac, `Renderizando mapa (${doneTiles}/${totalTiles})...`);
+        await this.nextAnimFrame();
+        sliceStart = performance.now();
+      }
+    }
+    if (isStale()) {
+      disposeStaticMapCache(cache);
+      return false;
+    }
+
+    report(0.8, 'Pre-dibujando enemigos, jefes y objetos...');
+    this.entitySprites = bakeEntitySpriteCache(this.map, this.superBoss.name);
+    await this.nextAnimFrame();
+    if (isStale()) {
+      disposeStaticMapCache(cache);
+      return false;
+    }
+
+    report(0.9, 'Renderizando mapa táctico...');
+    cache.staticMinimapCanvas = bakeStaticMinimapCanvas(this.map, tacticalImg);
+    this.staticMapCache = cache;
+    await this.nextAnimFrame();
+    if (isStale()) return false;
+
+    // GPU Warm-up frame at actual player spawn camera so textures are resident before control is handed over
+    report(0.96, 'Sincronizando iluminación y GPU...');
+    this.camX = this.player.x;
+    this.camY = this.player.y;
+    this.render();
+    await this.nextAnimFrame();
+    if (isStale()) return false;
+
+    report(1, 'Mapa y enemigos listos');
+    return true;
+  }
+
+  /**
+   * Prepares a full single-player match asynchronously during the unskippable loading/cinematic screen.
+   */
+  public async prepareMatchAsync(
+    opts: {
+      mapId: MapId;
+      difficulty: DifficultyLevel;
+      companionCount: number;
+      seed?: number;
+    },
+    onProgress?: (progress: number, stage: string) => void
+  ): Promise<boolean> {
+    this.preparingMatch = true;
+    this.audio.setAmbientActive(false, 0);
+    this.mapId = opts.mapId;
+    this.difficulty = opts.difficulty;
+    this.companionCount = clamp(Math.floor(opts.companionCount), 0, 2);
+
+    onProgress?.(0.05, 'Generando mundo y rutas IA...');
+    await this.nextAnimFrame();
+    if (this.destroyed) return false;
+
+    const seed = opts.seed ?? Math.floor(Math.random() * 899999 + 100000);
+    this.initWorld(seed);
+    return this.bakeVisualCachesAsync(onProgress, 0.16);
+  }
+
+  /**
+   * Activates a match that was already prepared by `prepareMatchAsync` in <1ms with zero frame-1 stall.
+   */
+  public activatePreparedMatch(fromUserGesture = true): void {
+    this.preparingMatch = false;
+    if (fromUserGesture) {
+      this.audio.unlock();
+    }
+    this.clearInputs();
+    this.setMode('playing');
+    if (fromUserGesture) {
+      this.audio.setAmbientActive(true, 0.25);
+      window.setTimeout(() => {
+        if (this.mode === 'playing') {
+          this.audio.playPurgeSiren();
+        }
+      }, 120);
+    }
+    this.showBanner(
+      this.mapId === 'factoria'
+        ? 'La Factoría · Desactiva la puerta de entrada'
+        : this.mapId === 'selva'
+          ? 'La Selva · Reúne las piezas del bote'
+          : 'Vecindario · Reúne las piezas del auto',
+      3.4
+    );
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+    this.canvas.focus();
+    this.flushHudSnapshot();
+  }
+
+  /**
+   * Initializes Cooperative Multiplayer world data immediately on `onGameStarted` so incoming
+   * WebSocket snapshots & world events apply cleanly while the unskippable loading screen bakes chunks.
+   */
+  public initCoopWorldImmediate(
+    seed: number,
+    mapId: MapId,
+    difficulty: DifficultyLevel,
+    playerCount: number,
+    localId: string,
+    localName: string,
+    isHost: boolean,
+    players: LobbyPlayerInfo[] = []
+  ): void {
+    this.preparingMatch = true;
+    this.coopActive = true;
+    this.coopPlayerCount = Math.max(1, Math.min(4, playerCount));
+    this.coopIsHost = isHost;
+    this.coopLocalId = localId;
+    this.coopLocalName = localName || 'Superviviente';
+    this.remotePlayers.clear();
+    this.killerTargets.clear();
+    this.bossTarget = null;
+    this.coopTotalKillersCount = 0;
+    this.spectating = false;
+    this.spectateTargetId = null;
+    this.difficulty = difficulty;
+    this.mapId = mapId;
+    this.companionCount = 0;
+    this.initWorld(seed);
+
+    const myIdx = Math.max(0, players.findIndex((pl) => pl.id === localId));
+    const offsets: [number, number][] = [
+      [0, 0],
+      [22, 0],
+      [-22, 0],
+      [0, 22],
+    ];
+    const [ox, oy] = offsets[myIdx % offsets.length];
+    this.player.x += ox;
+    this.player.y += oy;
+    resolveEntityAgainstWorld(
+      this.player,
+      this.map.walls,
+      this.map.doorways,
+      this.map.width,
+      this.map.height,
+      0.02
+    );
+    this.camX = this.player.x;
+    this.camY = this.player.y;
+    this.clearInputs();
+
+    for (let i = 0; i < players.length; i++) {
+      const pl = players[i];
+      if (!pl.id || pl.id === localId) continue;
+      const [rx, ry] = offsets[i % offsets.length];
+      this.upsertRemotePlayer({
+        id: pl.id,
+        name: pl.name,
+        skinId: pl.skinId,
+        x: this.player.x - ox + rx,
+        y: this.player.y - oy + ry,
+        facing: 0,
+        floor: this.player.floor,
+        hp: this.player.maxHp,
+        maxHp: this.player.maxHp,
+        flashlightOn: true,
+        sprinting: false,
+        inVent: false,
+        hiding: false,
+        weapon: 'none',
+        swinging: false,
+        alive: true,
+        walkCycle: 0,
+      });
+    }
+  }
+
+  public activateCoopMatch(): void {
+    this.activatePreparedMatch(true);
+    const bal = getCoopBalance(this.coopPlayerCount);
+    this.showBanner(`COOP ${this.coopPlayerCount}P · ${bal.label.toUpperCase()}`, 3.2);
+    this.flushHudSnapshot();
+  }
+
+  private ensureSyncVisualCaches(): void {
+    if (
+      this.staticMapCache &&
+      this.staticMapCache.mapId === this.map.mapId &&
+      this.staticMapCache.seed === this.map.seed
+    ) {
+      return;
+    }
+    disposeStaticMapCache(this.staticMapCache);
+    prebuildSpatialWallIndex(this.map.walls);
+    const tacticalImg = getPreloadedTacticalMapImage(this.mapId);
+    this.staticMapCache = bakeAllStaticChunksSync(
+      this.map,
+      this.getSurfacePatterns(),
+      this.isMobileDevice,
+      tacticalImg
+    );
+    this.entitySprites = bakeEntitySpriteCache(this.map, this.superBoss.name);
   }
 
   public setDifficulty(diff: DifficultyLevel): void {
@@ -1116,6 +1495,94 @@ export class PurgeGameEngine {
         else if (node.kind === 'wires') this.player.hasWiresSolved = true;
         else if (node.kind === 'sequence') this.player.hasSequenceSolved = true;
         else if (node.kind === 'frequency') this.player.hasFrequencySolved = true;
+        if (!this.secretEscapeUnlocked && isSecretEscapeReady(this.player)) {
+          this.secretEscapeUnlocked = true;
+          this.map.secretEscape.activeThisSession = true;
+          this.map.secretEscape.unlocked = true;
+          this.audio.playPurgeSiren();
+          this.trauma = Math.min(1, this.trauma + 0.35);
+          this.showBanner(`SALIDA SECRETA REVELADA · ${this.map.secretEscape.name.toUpperCase()}`, 4.8);
+        } else {
+          this.showBanner(`Equipo completó: ${node.title}`, 2.2);
+        }
+        this.checkAndTriggerFinalAlert();
+        this.pushHudSnapshot(true);
+      }
+    } else if (event.kind === 'resource_stash_taken' && event.targetId) {
+      const st = this.map.stations.find((s) => s.id === event.targetId);
+      if (st && !st.collected) {
+        st.collected = true;
+        this.player.stolenResources = this.map.stations.filter(
+          (s) => s.kind === 'resource_stash' && s.collected
+        ).length;
+        this.audio.playEscapeFanfare();
+        this.spawnParticles(st.x, st.y, st.floor, 16, 'spark', '#facc15', 150);
+        this.showBanner(
+          `Equipo: ${st.label} (${this.player.stolenResources}/${this.player.requiredResources})`,
+          2.4
+        );
+        this.checkAndTriggerFinalAlert();
+        this.pushHudSnapshot(true);
+      }
+    } else if (event.kind === 'evac_signal_activated') {
+      if (!this.player.hasSignalActivated) {
+        this.player.hasSignalActivated = true;
+        this.audio.playEscapeFanfare();
+        this.showBanner('Equipo desactivó cierre · Cámaras', 2.6);
+        this.checkAndTriggerFinalAlert();
+        this.pushHudSnapshot(true);
+      }
+    } else if (event.kind === 'power_plant_restarted') {
+      const nextOn = Boolean(event.amount);
+      this.factoryPowerOn = nextOn;
+      for (const b of this.map.breakers) {
+        b.powered = nextOn;
+        b.outageTimer = nextOn ? 0 : 9999;
+      }
+      this.audio.playPowerToggle(nextOn);
+      this.showBanner(nextOn ? 'Equipo activó Planta Eléctrica' : 'Equipo apagó Planta Eléctrica', 2.2);
+      this.pushHudSnapshot(true);
+    } else if (event.kind === 'escape_part_installed') {
+      const inst = installEscapeParts(this.player);
+      if (inst.installedNow > 0) {
+        this.audio.playBarricadeBuild();
+        this.showBanner(
+          inst.allInstalled
+            ? this.map.escapeKind === 'car'
+              ? 'Equipo: Auto listo'
+              : 'Equipo: Bote listo'
+            : `Equipo instaló piezas (${inst.totalInstalled}/${inst.totalRequired})`,
+          2.4
+        );
+        this.pushHudSnapshot(true);
+      }
+    } else if (event.kind === 'locker_searched' && event.targetId) {
+      const lk = this.map.lockers.find((l) => l.id === event.targetId);
+      if (lk && !lk.searched) {
+        lk.searched = true;
+        if (lk.hasCarKeyId && !this.player.carKeyIds.includes(lk.hasCarKeyId)) {
+          this.player.carKeyIds.push(lk.hasCarKeyId);
+          this.audio.playPickup();
+          this.showBanner('Equipo encontró llave de auto', 2.4);
+          this.pushHudSnapshot(true);
+        }
+      }
+    } else if (event.kind === 'supply_drop_taken' && event.targetId) {
+      const drop = this.supplyDrops.find((d) => d.id === event.targetId);
+      if (drop && !drop.collected) {
+        drop.collected = true;
+        this.showBanner('Equipo recogió suministros', 2.0);
+        this.pushHudSnapshot(true);
+      }
+    } else if (event.kind === 'team_escaped') {
+      if (fromId) {
+        this.remotePlayers.delete(fromId);
+      }
+      if (this.mode === 'playing') {
+        const who = (event.playerName || 'Un compañero').toUpperCase();
+        const route = event.targetId ? ` · ${event.targetId}` : '';
+        this.audio.playEscapeFanfare();
+        this.showBanner(`¡${who} ESCAPÓ${route}! AHORA TE TOCA A TI`, 4.2);
         this.pushHudSnapshot(true);
       }
     } else if (event.kind === 'door_barricade' && event.targetId) {
@@ -1248,6 +1715,16 @@ export class PurgeGameEngine {
       const wallObj = this.map.walls.find((w) => w.id === event.targetId);
       if (carveWallBreach(this.map.walls, event.targetId, event.x, event.y, 80)) {
         unblockNavGridAt(this.navGrid, event.x, event.y, 92);
+        rebakeDirtyChunks(
+          this.staticMapCache,
+          this.map,
+          this.getSurfacePatterns(),
+          fl,
+          event.x - 90,
+          event.y - 90,
+          180,
+          180
+        );
       }
       if (wallObj) {
         this.wallBreaches.push(createWallBreach(wallObj, event.x, event.y, 120, 0, this.realTime));
@@ -1259,7 +1736,6 @@ export class PurgeGameEngine {
         this.trauma = Math.min(1, this.trauma + clamp((1 - dToBreach / 1500) * 0.8, 0.15, 0.8));
       }
       this.spawnParticles(event.x, event.y, fl, 24, 'wood', '#94a3b8', 220);
-      this.showBanner('EL GIGANTE DERRIBÓ UNA PARED', 2.4);
     } else if (event.kind === 'boss_stomp' && event.x !== undefined && event.y !== undefined) {
       const d = dist(this.camX, this.camY, event.x, event.y);
       if (d < 1550) {
@@ -1279,8 +1755,12 @@ export class PurgeGameEngine {
         targetX: state.x,
         targetY: state.y,
         targetFacing: state.facing,
+        history: [{ t: performance.now(), x: state.x, y: state.y, f: state.facing }],
       });
     } else {
+      const hist = existing.history ?? (existing.history = []);
+      hist.push({ t: performance.now(), x: state.x, y: state.y, f: state.facing });
+      if (hist.length > 12) hist.shift();
       existing.name = state.name;
       existing.skinId = state.skinId;
       existing.targetX = state.x;
@@ -1333,7 +1813,7 @@ export class PurgeGameEngine {
       muzzleFlash: this.player.muzzleFlashTimer > 0,
       paused: this.mode === 'paused',
       alive:
-        (this.mode === 'playing' || this.mode === 'paused') &&
+        (this.mode === 'playing' || this.mode === 'paused' || this.preparingMatch) &&
         !this.spectating &&
         this.deathDelayTimer <= 0 &&
         this.player.hp > 0,
@@ -1375,14 +1855,20 @@ export class PurgeGameEngine {
       this.coopTotalKillersCount = snap.killers.length;
     }
 
-    const byId = new Map(snap.killers.map((k) => [k.id, k]));
-    const existingIds = new Set<string>();
+    const byId = this.snapKillerById;
+    byId.clear();
+    for (let i = 0; i < snap.killers.length; i++) {
+      byId.set(snap.killers[i].id, snap.killers[i]);
+    }
+    const existingIds = this.snapExistingIds;
+    existingIds.clear();
     for (let i = this.killers.length - 1; i >= 0; i--) {
       const k = this.killers[i];
       const s = byId.get(k.id);
       if (!s) {
         this.killers.splice(i, 1);
         this.killerTargets.delete(k.id);
+        this.killerTargetAge.delete(k.id);
         continue;
       }
       existingIds.add(k.id);
@@ -1391,13 +1877,23 @@ export class PurgeGameEngine {
         k.y = s.y;
         k.facing = s.facing;
       }
-      this.killerTargets.set(k.id, {
-        x: s.x,
-        y: s.y,
-        vx: s.vx ?? 0,
-        vy: s.vy ?? 0,
-        facing: s.facing,
-      });
+      const existingTarget = this.killerTargets.get(k.id);
+      if (existingTarget) {
+        existingTarget.x = s.x;
+        existingTarget.y = s.y;
+        existingTarget.vx = s.vx ?? 0;
+        existingTarget.vy = s.vy ?? 0;
+        existingTarget.facing = s.facing;
+      } else {
+        this.killerTargets.set(k.id, {
+          x: s.x,
+          y: s.y,
+          vx: s.vx ?? 0,
+          vy: s.vy ?? 0,
+          facing: s.facing,
+        });
+      }
+      this.killerTargetAge.set(k.id, 0);
       k.vx = s.vx ?? 0;
       k.vy = s.vy ?? 0;
       k.floor = s.floor;
@@ -1488,6 +1984,7 @@ export class PurgeGameEngine {
       this.superBoss.y = snap.superBoss.y;
       this.superBoss.facing = snap.superBoss.facing;
     }
+    this.bossTargetAge = 0;
     this.bossTarget = snap.superBoss.active
       ? {
           x: snap.superBoss.x,
@@ -1537,24 +2034,33 @@ export class PurgeGameEngine {
     }
 
     if (snap.projectiles) {
-      const localOnly = this.projectiles.filter((p) => p.fromOwner !== 'remote');
-      const serverRemotes = snap.projectiles
-        .filter((sp) => !sp.ownerId || sp.ownerId !== this.coopLocalId)
-        .map((sp) => ({
-          active: true,
-          floor: sp.floor,
-          x: sp.x,
-          y: sp.y,
-          prevX: sp.prevX,
-          prevY: sp.prevY,
-          vx: sp.vx,
-          vy: sp.vy,
-          life: 0.35,
-          damage: 0,
-          fromOwner: 'remote' as const,
-          isBolt: sp.isBolt,
-        }));
-      this.projectiles = [...localOnly, ...serverRemotes];
+      let hasRemote = false;
+      for (let i = this.projectiles.length - 1; i >= 0; i--) {
+        if (this.projectiles[i].fromOwner === 'remote') {
+          this.projectiles.splice(i, 1);
+          hasRemote = true;
+        }
+      }
+      if (snap.projectiles.length > 0 || hasRemote) {
+        for (let i = 0; i < snap.projectiles.length; i++) {
+          const sp = snap.projectiles[i];
+          if (sp.ownerId && sp.ownerId === this.coopLocalId) continue;
+          this.projectiles.push({
+            active: true,
+            floor: sp.floor,
+            x: sp.x,
+            y: sp.y,
+            prevX: sp.prevX,
+            prevY: sp.prevY,
+            vx: sp.vx,
+            vy: sp.vy,
+            life: 0.35,
+            damage: 0,
+            fromOwner: 'remote',
+            isBolt: sp.isBolt,
+          });
+        }
+      }
     }
 
     if (snap.fx) {
@@ -1610,7 +2116,7 @@ export class PurgeGameEngine {
       this.supplyDrops = snap.supplyDrops;
     }
 
-    if (snap.doorways) {
+    if (snap.doorways && snap.doorways.length > 0) {
       const doorMap = new Map(snap.doorways.map((d) => [d.id, d]));
       for (const d of this.map.doorways) {
         const sd = doorMap.get(d.id);
@@ -1621,7 +2127,7 @@ export class PurgeGameEngine {
       }
     }
 
-    if (snap.breakers) {
+    if (snap.breakers && snap.breakers.length > 0) {
       const brMap = new Map(snap.breakers.map((b) => [b.id, b]));
       for (const b of this.map.breakers) {
         const sb = brMap.get(b.id);
@@ -1650,10 +2156,12 @@ export class PurgeGameEngine {
 
     if (snap.solvedPuzzleIds) {
       const solvedSet = new Set(snap.solvedPuzzleIds);
+      let anyNewPuzzle = false;
       for (const pz of this.map.puzzles) {
         if (solvedSet.has(pz.id) && !pz.solved) {
           pz.solved = true;
           this.puzzlesSolved++;
+          anyNewPuzzle = true;
           if (pz.kind === 'circuits') this.player.hasCircuitsSolved = true;
           else if (pz.kind === 'keypad') this.player.hasKeypadSolved = true;
           else if (pz.kind === 'wires') this.player.hasWiresSolved = true;
@@ -1661,6 +2169,84 @@ export class PurgeGameEngine {
           else if (pz.kind === 'frequency') this.player.hasFrequencySolved = true;
         }
       }
+      if (anyNewPuzzle) {
+        if (!this.secretEscapeUnlocked && isSecretEscapeReady(this.player)) {
+          this.secretEscapeUnlocked = true;
+          this.map.secretEscape.activeThisSession = true;
+          this.map.secretEscape.unlocked = true;
+          this.audio.playPurgeSiren();
+          this.showBanner(`SALIDA SECRETA REVELADA · ${this.map.secretEscape.name.toUpperCase()}`, 4.8);
+        }
+        this.checkAndTriggerFinalAlert();
+        this.pushHudSnapshot(true);
+      }
+    }
+
+    if (snap.collectedStationIds) {
+      const stSet = new Set(snap.collectedStationIds);
+      let anyNewSt = false;
+      for (const st of this.map.stations) {
+        if (stSet.has(st.id) && !st.collected) {
+          st.collected = true;
+          anyNewSt = true;
+        }
+      }
+      const nextStolen = this.map.stations.filter(
+        (s) => s.kind === 'resource_stash' && s.collected
+      ).length;
+      if (anyNewSt || nextStolen !== this.player.stolenResources) {
+        this.player.stolenResources = nextStolen;
+        this.checkAndTriggerFinalAlert();
+        this.pushHudSnapshot(true);
+      }
+    }
+
+    if (snap.searchedLockerIds) {
+      const lkSet = new Set(snap.searchedLockerIds);
+      let anyKey = false;
+      for (const lk of this.map.lockers) {
+        if (lkSet.has(lk.id) && !lk.searched) {
+          lk.searched = true;
+          if (lk.hasCarKeyId && !this.player.carKeyIds.includes(lk.hasCarKeyId)) {
+            this.player.carKeyIds.push(lk.hasCarKeyId);
+            anyKey = true;
+          }
+        }
+      }
+      if (anyKey) this.pushHudSnapshot(true);
+    }
+
+    if (snap.installedPartIds && snap.installedPartIds.length > 0) {
+      let anyInstalled = false;
+      for (const pid of snap.installedPartIds) {
+        if (!this.player.collectedPartIds.includes(pid)) {
+          this.player.collectedPartIds.push(pid);
+        }
+        if (!this.player.installedPartIds.includes(pid)) {
+          this.player.installedPartIds.push(pid);
+          anyInstalled = true;
+        }
+      }
+      if (anyInstalled) this.pushHudSnapshot(true);
+    }
+
+    if (snap.hasSignalActivated && !this.player.hasSignalActivated) {
+      this.player.hasSignalActivated = true;
+      this.checkAndTriggerFinalAlert();
+      this.pushHudSnapshot(true);
+    }
+
+    if (
+      this.mapId === 'factoria' &&
+      snap.factoryPowerOn !== undefined &&
+      snap.factoryPowerOn !== this.factoryPowerOn
+    ) {
+      this.factoryPowerOn = snap.factoryPowerOn;
+      for (const b of this.map.breakers) {
+        b.powered = this.factoryPowerOn;
+        b.outageTimer = this.factoryPowerOn ? 0 : 9999;
+      }
+      this.pushHudSnapshot(true);
     }
   }
 
@@ -1720,6 +2306,8 @@ export class PurgeGameEngine {
     }
     const seed = customSeed ?? Math.floor(Math.random() * 899999 + 100000);
     this.initWorld(seed);
+    this.ensureSyncVisualCaches();
+    this.preparingMatch = false;
     this.clearInputs();
     this.setMode('playing');
     if (fromUserGesture) {
@@ -1769,6 +2357,8 @@ export class PurgeGameEngine {
   }
 
   public returnToTitle(): void {
+    this.prepToken++;
+    this.preparingMatch = false;
     this.clearInputs();
     this.cctvOpen = false;
     this.activeTerminalId = null;
@@ -2791,6 +3381,12 @@ export class PurgeGameEngine {
   }
 
   public destroy(): void {
+    this.destroyed = true;
+    this.prepToken++;
+    this.preparingMatch = false;
+    disposeStaticMapCache(this.staticMapCache);
+    this.staticMapCache = null;
+    this.entitySprites = null;
     if (this.rafId !== null) cancelAnimationFrame(this.rafId);
     if (this.timeoutId !== null) window.clearTimeout(this.timeoutId);
     window.removeEventListener('keydown', this.onKeyDown);
@@ -2816,20 +3412,25 @@ export class PurgeGameEngine {
       (typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches) ||
       (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0);
     this.isMobileDevice = coarse && Math.min(window.innerWidth, window.innerHeight) <= 900;
+    if (!this.qualityInitialized) {
+      this.qualityInitialized = true;
+      this.qualityLevel = 0;
+    }
     const rawDpr = window.devicePixelRatio || 1;
     this.dpr = isAutomated
       ? 1
       : this.isMobileDevice
-        ? Math.min(rawDpr, 1.65)
+        ? Math.min(rawDpr, 1.5)
         : Math.min(rawDpr, 1.5);
+    this.dpr = Math.max(1, this.dpr * [1, 0.9, 0.8][this.qualityLevel]);
 
     this.canvas.width = Math.floor(this.viewW * this.dpr);
     this.canvas.height = Math.floor(this.viewH * this.dpr);
     this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     this.ctx.imageSmoothingEnabled = true;
-    this.ctx.imageSmoothingQuality = 'high';
+    this.ctx.imageSmoothingQuality = this.qualityLevel > 1 ? 'low' : 'medium';
 
-    const lightScale = this.isMobileDevice ? 0.42 : 0.48;
+    const lightScale = (this.isMobileDevice ? 0.35 : 0.45) * [1, 0.85, 0.72][this.qualityLevel];
     this.lightCanvas.width = Math.max(240, Math.floor(this.viewW * lightScale));
     this.lightCanvas.height = Math.max(160, Math.floor(this.viewH * lightScale));
     this.rebuildVignetteCanvas();
@@ -3111,14 +3712,26 @@ export class PurgeGameEngine {
     const isAutomated = typeof navigator !== 'undefined' && navigator.webdriver === true;
 
     const tick = (now: number) => {
+      // Cap to ~60 FPS only on true 120 Hz phones (< 8.2 ms) so 60/90 Hz phones never skip a vsync!
+      if (this.isMobileDevice && !isAutomated && now - lastTs < 8.2) {
+        this.rafId = requestAnimationFrame(tick);
+        return;
+      }
       const rawDt = (now - lastTs) / 1000;
       lastTs = now;
 
-      if (!document.hidden) {
+      if (!document.hidden && !this.preparingMatch) {
         const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
         this.update(dt);
         this.render();
         this.justPressed.clear();
+        const minForcedHudInterval = this.isMobileDevice ? 0.08 : 0.045;
+        if (this.hudDirty && this.realTime - this.lastHudPush >= minForcedHudInterval) {
+          this.flushHudSnapshot();
+        }
+        if ((this.mode === 'playing' || this.mode === 'title') && !isAutomated) {
+          this.trackFrameTime(rawDt * 1000);
+        }
       }
 
       if (isAutomated) {
@@ -3131,6 +3744,40 @@ export class PurgeGameEngine {
       }
     };
     this.rafId = requestAnimationFrame(tick);
+  }
+
+  private trackFrameTime(ms: number): void {
+    if (ms > 120) return; // tab switch / hitch outliers
+    this.frameTimeEma += (ms - this.frameTimeEma) * 0.08;
+    const sec = ms / 1000;
+    if (this.qualityCooldown > 0) {
+      this.qualityCooldown -= sec;
+      return;
+    }
+    if (this.frameTimeEma > 23) {
+      this.slowAccum += sec;
+      this.fastAccum = 0;
+    } else if (this.frameTimeEma < 14.5) {
+      this.fastAccum += sec;
+      this.slowAccum = 0;
+    } else {
+      this.slowAccum = 0;
+      this.fastAccum = 0;
+    }
+    if (this.slowAccum > 1.5 && this.qualityLevel < 2) {
+      this.setQualityLevel(this.qualityLevel + 1);
+    } else if (this.fastAccum > 10 && this.qualityLevel > 0) {
+      this.setQualityLevel(this.qualityLevel - 1);
+    }
+  }
+
+  private setQualityLevel(level: number): void {
+    this.qualityLevel = level;
+    this.slowAccum = 0;
+    this.fastAccum = 0;
+    this.qualityCooldown = 4;
+    this.frameTimeEma = 16.7;
+    this.handleResize();
   }
 
   private getSectorPowerMap(): Record<SectorId, boolean> {
@@ -3215,17 +3862,21 @@ export class PurgeGameEngine {
       return;
     }
 
-    // Poll Gamepad / Controller (Xbox / PlayStation / Switch Pro / HID)
-    const gp = pollGamepadSnapshot(readBrowserGamepads(), this.gamepadTracker);
-    this.gamepadConnected = gp.connected;
-    this.gamepadMoveVec.x = gp.moveX;
-    this.gamepadMoveVec.y = gp.moveY;
-    this.gamepadAimAngle = gp.hasAimInput ? Math.atan2(gp.aimY, gp.aimX) : null;
-    this.gamepadSprintHeld = gp.sprintHeld;
-    this.gamepadInteractHeld = gp.interactHeld;
+    // Poll Gamepad / Controller only when connected or at 2Hz probe rate (avoids 60Hz navigator.getGamepads IPC overhead on mobile!)
+    let gp: ReturnType<typeof pollGamepadSnapshot> | null = null;
+    if (this.gamepadConnected || this.realTime - this.lastGamepadProbe >= 0.5) {
+      this.lastGamepadProbe = this.realTime;
+      gp = pollGamepadSnapshot(readBrowserGamepads(), this.gamepadTracker);
+      this.gamepadConnected = gp.connected;
+      this.gamepadMoveVec.x = gp.moveX;
+      this.gamepadMoveVec.y = gp.moveY;
+      this.gamepadAimAngle = gp.hasAimInput ? Math.atan2(gp.aimY, gp.aimX) : null;
+      this.gamepadSprintHeld = gp.sprintHeld;
+      this.gamepadInteractHeld = gp.interactHeld;
+    }
 
     if (this.mode === 'paused') {
-      if (gp.pauseJustPressed || gp.cancelJustPressed) {
+      if (gp && (gp.pauseJustPressed || gp.cancelJustPressed)) {
         this.togglePause();
       }
       return;
@@ -3235,7 +3886,7 @@ export class PurgeGameEngine {
       return;
     }
 
-    if (gp.connected) {
+    if (gp && gp.connected) {
       if (gp.pauseJustPressed) {
         if (this.inventoryOpen) {
           this.callbacks.onToggleInventory?.();
@@ -3312,10 +3963,37 @@ export class PurgeGameEngine {
     // Smoothly interpolate remote teammates, killers & super-boss at full frame rate
     if (this.coopActive) {
       const interp = Math.min(1, dt * 16);
+      // Snapshot interpolation: render teammates ~100ms in the past between two real samples
+      const renderT = performance.now() - 100;
       for (const rp of this.remotePlayers.values()) {
-        rp.x = lerp(rp.x, rp.targetX, interp);
-        rp.y = lerp(rp.y, rp.targetY, interp);
-        rp.facing = lerpAngle(rp.facing, rp.targetFacing, interp);
+        const h = rp.history;
+        if (h && h.length > 1) {
+          let i = h.length - 1;
+          while (i > 0 && h[i - 1].t > renderT) i--;
+          if (i === 0 || h[i].t <= renderT) {
+            // Before oldest sample or past newest: hold that sample (no wild extrapolation)
+            const s = h[i];
+            rp.x = lerp(rp.x, s.x, interp);
+            rp.y = lerp(rp.y, s.y, interp);
+            rp.facing = lerpAngle(rp.facing, s.f, interp);
+          } else {
+            const a = h[i - 1];
+            const b = h[i];
+            const k = Math.min(1, Math.max(0, (renderT - a.t) / Math.max(1, b.t - a.t)));
+            if (Math.hypot(b.x - a.x, b.y - a.y) > 400) {
+              rp.x = b.x;
+              rp.y = b.y;
+            } else {
+              rp.x = a.x + (b.x - a.x) * k;
+              rp.y = a.y + (b.y - a.y) * k;
+            }
+            rp.facing = lerpAngle(a.f, b.f, k);
+          }
+        } else {
+          rp.x = lerp(rp.x, rp.targetX, interp);
+          rp.y = lerp(rp.y, rp.targetY, interp);
+          rp.facing = lerpAngle(rp.facing, rp.targetFacing, interp);
+        }
         if (rp.swingTimer && rp.swingTimer > 0) {
           rp.swingTimer = Math.max(0, rp.swingTimer - dt);
           rp.swinging = rp.swingTimer > 0;
@@ -3324,17 +4002,24 @@ export class PurgeGameEngine {
       for (const k of this.killers) {
         const kt = this.killerTargets.get(k.id);
         if (!kt) continue;
-        // Dead-reckoning prediction between server snapshots keeps movement silky-smooth under high RTT
-        kt.x += kt.vx * dt;
-        kt.y += kt.vy * dt;
+        // Dead-reckoning between snapshots, capped (~150ms) so a late packet never causes rubber-banding
+        const kAge = (this.killerTargetAge.get(k.id) ?? 0) + dt;
+        this.killerTargetAge.set(k.id, kAge);
+        if (kAge < 0.15) {
+          kt.x += kt.vx * dt;
+          kt.y += kt.vy * dt;
+        }
         k.x = lerp(k.x, kt.x, interp);
         k.y = lerp(k.y, kt.y, interp);
         k.facing = lerpAngle(k.facing, kt.facing, interp);
         k.walkCycle += Math.hypot(kt.vx, kt.vy) * dt * 0.08;
       }
       if (this.superBoss.active && this.bossTarget) {
-        this.bossTarget.x += this.bossTarget.vx * dt;
-        this.bossTarget.y += this.bossTarget.vy * dt;
+        this.bossTargetAge += dt;
+        if (this.bossTargetAge < 0.15) {
+          this.bossTarget.x += this.bossTarget.vx * dt;
+          this.bossTarget.y += this.bossTarget.vy * dt;
+        }
         this.superBoss.x = lerp(this.superBoss.x, this.bossTarget.x, interp);
         this.superBoss.y = lerp(this.superBoss.y, this.bossTarget.y, interp);
         this.superBoss.facing = lerpAngle(this.superBoss.facing, this.bossTarget.facing, interp);
@@ -3492,19 +4177,32 @@ export class PurgeGameEngine {
     // Power breakers (in La Factoría, governed by Planta Eléctrica Central!)
     for (const b of this.map.breakers) {
       if (b.cooldown > 0) b.cooldown = Math.max(0, b.cooldown - dt);
-      if (!b.powered && this.mapId !== 'factoria') {
-        b.outageTimer -= dt;
-        if (b.outageTimer <= 0) {
-          b.powered = true;
-          b.sabotagedByKiller = false;
-          this.audio.playPowerToggle(true);
-          this.showBanner(`LUZ RESTAURADA (${b.sector})`, 2.0);
+      if (this.mapId !== 'factoria') {
+        if (this.difficulty === 'pesadilla') {
+          // In Nightmare mode, power never auto-restores and any restored breaker trips off quickly
+          if (b.powered && !this.coopActive) {
+            b.outageTimer -= dt;
+            if (b.outageTimer <= 0) {
+              b.powered = false;
+              b.outageTimer = 99999;
+              this.audio.playPowerToggle(false);
+              this.showBanner(`SOBRECARGA · SIN LUZ (${b.sector})`, 2.2);
+            }
+          }
+        } else if (!b.powered) {
+          b.outageTimer -= dt;
+          if (b.outageTimer <= 0) {
+            b.powered = true;
+            b.sabotagedByKiller = false;
+            this.audio.playPowerToggle(true);
+            this.showBanner(`LUZ RESTAURADA (${b.sector})`, 2.0);
+          }
         }
       }
     }
 
-    // La Factoría: Central Power Plant artificial light cycle (can shut down & must be restarted!)
-    if (this.mapId === 'factoria' && this.factoryPowerOn) {
+    // La Factoría: Central Power Plant artificial light cycle (solo only; in coop server is authoritative)
+    if (!this.coopActive && this.mapId === 'factoria' && this.factoryPowerOn) {
       this.factoryPowerOutageTimer -= dt;
       if (this.factoryPowerOutageTimer <= 0) {
         this.factoryPowerOn = false;
@@ -3759,6 +4457,16 @@ export class PurgeGameEngine {
         const carved = carveWallBreach(this.map.walls, wall.id, bx, by, 80);
         if (carved) {
           unblockNavGridAt(this.navGrid, bx, by, 92);
+          rebakeDirtyChunks(
+            this.staticMapCache,
+            this.map,
+            this.getSurfacePatterns(),
+            wall.floor,
+            bx - 90,
+            by - 90,
+            180,
+            180
+          );
           const breach = createWallBreach(wall, bx, by, boss.vx, boss.vy, this.realTime);
           this.wallBreaches.push(breach);
           if (this.wallBreaches.length > 44) this.wallBreaches.shift();
@@ -5267,6 +5975,13 @@ export class PurgeGameEngine {
       const lk = this.map.lockers.find((l) => l.id === prompt.targetId);
       if (!lk || lk.searched) return;
       const res = searchLocker(lk, this.player, this.map);
+      if (this.coopActive) {
+        this.callbacks.onCoopWorldEvent?.({
+          kind: 'locker_searched',
+          targetId: lk.id,
+          playerName: this.coopLocalName,
+        });
+      }
       this.audio.playHideDoor();
       this.emitNoise(lk.x, lk.y, 0, 220, 'player');
       if (res.foundCarKeyId) {
@@ -5287,12 +6002,23 @@ export class PurgeGameEngine {
         b.outageTimer = this.factoryPowerOn ? 0 : 9999;
       }
       if (this.factoryPowerOn) {
-        const outageBase = this.difficulty === 'pesadilla' ? 54 : this.difficulty === 'dificil' ? 88 : 132;
-        this.factoryPowerOutageTimer = outageBase + Math.floor(this.rng() * 28);
-        this.audio.playPowerToggle(true);
-        this.spawnParticles(this.player.x, this.player.y, 0, 18, 'spark', '#38bdf8', 170);
-        this.emitNoise(this.player.x, this.player.y, 0, 560, 'breaker');
-        this.showBanner('Planta activa', 2.2);
+        if (this.difficulty === 'pesadilla') {
+          this.factoryPowerOutageTimer = 14;
+          this.audio.playPurgeSiren();
+          this.spawnParticles(this.player.x, this.player.y, 0, 22, 'spark', '#ef4444', 190);
+          this.emitNoise(this.player.x, this.player.y, 0, 2600, 'escape_alarm');
+          if (!this.coopActive) {
+            triggerFinalMissionGlobalAlert(this.killers, { x: this.player.x, y: this.player.y }, 0);
+          }
+          this.showBanner('¡ALERTA DE PURGA! TODOS TE PERSIGUEN', 3.4);
+        } else {
+          const outageBase = this.difficulty === 'dificil' ? 72 : 360;
+          this.factoryPowerOutageTimer = outageBase + Math.floor(this.rng() * 30);
+          this.audio.playPowerToggle(true);
+          this.spawnParticles(this.player.x, this.player.y, 0, 18, 'spark', '#38bdf8', 170);
+          this.emitNoise(this.player.x, this.player.y, 0, 560, 'breaker');
+          this.showBanner('Planta activa', 2.2);
+        }
       } else {
         this.blackoutsTriggered++;
         this.audio.playPowerToggle(false);
@@ -5304,6 +6030,13 @@ export class PurgeGameEngine {
         }
         this.showBanner('Planta apagada', 2.2);
       }
+      if (this.coopActive) {
+        this.callbacks.onCoopWorldEvent?.({
+          kind: 'power_plant_restarted',
+          amount: this.factoryPowerOn ? 1 : 0,
+          playerName: this.coopLocalName,
+        });
+      }
       this.pushHudSnapshot(true);
       return;
     }
@@ -5312,7 +6045,16 @@ export class PurgeGameEngine {
       const st = this.map.stations.find((s) => s.id === prompt.targetId);
       if (!st || st.collected) return;
       st.collected = true;
-      this.player.stolenResources++;
+      this.player.stolenResources = this.map.stations.filter(
+        (s) => s.kind === 'resource_stash' && s.collected
+      ).length;
+      if (this.coopActive) {
+        this.callbacks.onCoopWorldEvent?.({
+          kind: 'resource_stash_taken',
+          targetId: st.id,
+          playerName: this.coopLocalName,
+        });
+      }
       this.audio.playEscapeFanfare();
       this.spawnParticles(st.x, st.y, st.floor, 18, 'spark', '#facc15', 165);
       this.emitNoise(st.x, st.y, st.floor, 540, 'breaker');
@@ -5346,6 +6088,13 @@ export class PurgeGameEngine {
         return;
       }
       this.player.hasSignalActivated = true;
+      if (this.coopActive) {
+        this.callbacks.onCoopWorldEvent?.({
+          kind: 'evac_signal_activated',
+          targetId: term.id,
+          playerName: this.coopLocalName,
+        });
+      }
       this.audio.playEscapeFanfare();
       this.emitNoise(term.x, term.y, 0, 620, 'breaker');
       this.showBanner('Cierre desactivado', 2.4);
@@ -5389,6 +6138,14 @@ export class PurgeGameEngine {
       }
 
       if (se.extractProgress >= 1) {
+        if (this.coopActive) {
+          this.callbacks.onCoopWorldEvent?.({
+            kind: 'team_escaped',
+            targetId: se.name,
+            itemKind: 'secret',
+            playerName: this.coopLocalName,
+          });
+        }
         this.audio.playEscapeFanfare();
         this.finishRun('escaped', se.name, null, 'secret');
       }
@@ -5427,6 +6184,14 @@ export class PurgeGameEngine {
           if (edgeTriggered) {
             const inst = installEscapeParts(this.player);
             if (inst.installedNow > 0) {
+              if (this.coopActive) {
+                this.callbacks.onCoopWorldEvent?.({
+                  kind: 'escape_part_installed',
+                  targetId: er.id,
+                  amount: inst.totalInstalled,
+                  playerName: this.coopLocalName,
+                });
+              }
               this.audio.playBarricadeBuild();
               this.spawnParticles(er.x, er.y, 0, 16, 'spark', '#f8fafc', 160);
               this.emitNoise(er.x, er.y, 0, 560, 'player');
@@ -5460,6 +6225,14 @@ export class PurgeGameEngine {
       }
 
       if (er.extractProgress >= 1) {
+        if (this.coopActive) {
+          this.callbacks.onCoopWorldEvent?.({
+            kind: 'team_escaped',
+            targetId: er.name,
+            itemKind: 'normal',
+            playerName: this.coopLocalName,
+          });
+        }
         this.audio.playEscapeFanfare();
         this.finishRun('escaped', er.name, null, 'normal');
       }
@@ -5515,12 +6288,22 @@ export class PurgeGameEngine {
           this.showBanner(`Apagón · ${b.sector}`, 1.8);
         }
       } else {
-        b.outageTimer = 0;
+        b.outageTimer = this.difficulty === 'pesadilla' ? 14 : 0;
         b.sabotagedByKiller = false;
-        this.audio.playPowerToggle(true);
-        this.spawnParticles(b.x, b.y, 0, 14, 'spark', '#38bdf8', 140);
-        this.emitNoise(b.x, b.y, 0, 320, 'breaker');
-        this.showBanner(`Luz · ${b.sector}`, 1.8);
+        if (this.difficulty === 'pesadilla') {
+          this.audio.playPurgeSiren();
+          this.spawnParticles(b.x, b.y, 0, 20, 'spark', '#ef4444', 180);
+          this.emitNoise(b.x, b.y, 0, 2600, 'escape_alarm');
+          if (!this.coopActive) {
+            triggerFinalMissionGlobalAlert(this.killers, { x: b.x, y: b.y }, 0);
+          }
+          this.showBanner('¡ALERTA DE PURGA! TODOS TE PERSIGUEN', 3.4);
+        } else {
+          this.audio.playPowerToggle(true);
+          this.spawnParticles(b.x, b.y, 0, 14, 'spark', '#38bdf8', 140);
+          this.emitNoise(b.x, b.y, 0, 320, 'breaker');
+          this.showBanner(`Luz · ${b.sector}`, 1.8);
+        }
       }
       if (this.coopActive) {
         this.callbacks.onCoopWorldEvent?.({
@@ -5740,18 +6523,6 @@ export class PurgeGameEngine {
             }))
         : [];
 
-    const ventById = new Map<string, VentNode>();
-    for (const v of this.map.vents) ventById.set(v.id, v);
-    const ventTunnels = this.map.ventTunnels
-      .map((vt) => {
-        if (vt.points && vt.points.length >= 2) return { points: vt.points };
-        const a = ventById.get(vt.fromId);
-        const b = ventById.get(vt.toId);
-        if (!a || !b) return null;
-        return { points: [{ x: a.x, y: a.y }, { x: b.x, y: b.y }] };
-      })
-      .filter((t): t is { points: { x: number; y: number }[] } => t !== null);
-
     const spec = this.getSpectatedRemotePlayer();
     const viewActorX = spec ? spec.x : this.player.x;
     const viewActorY = spec ? spec.y : this.player.y;
@@ -5769,16 +6540,7 @@ export class PurgeGameEngine {
       playerSector: getSectorAt(viewActorX, viewActorY),
       sectorPower,
       roads: this.map.roads,
-      shelters: this.map.shelters.map((s) => ({
-        id: s.id,
-        name: s.name,
-        shortName: s.shortName,
-        category: s.category,
-        sector: s.sector,
-        bounds: s.bounds,
-        hasSecondFloor: s.hasSecondFloor,
-        isCameraRoom: Boolean(s.isCameraRoom),
-      })),
+      shelters: this.cachedMinimapShelters,
       breakers: this.map.breakers.map((b) => ({
         id: b.id,
         sector: b.sector,
@@ -5786,13 +6548,7 @@ export class PurgeGameEngine {
         y: b.y,
         powered: b.powered,
       })),
-      cameraTerminals: this.map.cameraTerminals.map((t) => ({
-        id: t.id,
-        name: t.name,
-        sector: t.sector,
-        x: t.x,
-        y: t.y,
-      })),
+      cameraTerminals: this.cachedMinimapTerminals,
       cameras: this.map.cameras.map((c) => ({
         id: c.id,
         code: c.code,
@@ -5828,7 +6584,7 @@ export class PurgeGameEngine {
         y: st.y,
         done: st.kind === 'power_plant' ? this.factoryPowerOn : Boolean(st.collected),
       })),
-      ventTunnels,
+      ventTunnels: this.cachedMinimapVentTunnels,
       escapeRoutes: this.map.escapeRoutes
         .filter((r) => r.activeThisSession)
         .map((r) => ({
@@ -5852,12 +6608,7 @@ export class PurgeGameEngine {
         })),
       riverRect: this.map.riverRect,
       parkingRect: this.map.parkingRect,
-      lockerRoomPos: (() => {
-        const lr = this.map.shelters.find((s) => s.category === 'locker_room');
-        return lr
-          ? { x: lr.bounds.x + lr.bounds.w * 0.5, y: lr.bounds.y + lr.bounds.h * 0.5, sector: lr.sector }
-          : null;
-      })(),
+      lockerRoomPos: this.cachedLockerRoomPos,
       cars: this.map.cars.map((c) => ({
         id: c.id,
         name: c.name,
@@ -5906,12 +6657,23 @@ export class PurgeGameEngine {
         .filter((d) => !d.collected)
         .map((d) => ({ id: d.id, x: d.x, y: d.y, sector: d.sector })),
       radarJammed: this.chaosDirector?.activeEvent?.id === 'radar_jam',
+      staticCanvas: this.staticMapCache?.staticMinimapCanvas ?? null,
     };
   }
 
   private pushHudSnapshot(force: boolean): void {
+    // Forced pushes are coalesced: at most one React HUD update per frame (see startLoop)
+    if (force) {
+      this.hudDirty = true;
+      return;
+    }
     const minInterval = this.isMobileDevice ? 0.4 : 0.2;
-    if (!force && this.realTime - this.lastHudPush < minInterval) return;
+    if (this.realTime - this.lastHudPush < minInterval) return;
+    this.flushHudSnapshot();
+  }
+
+  private flushHudSnapshot(): void {
+    this.hudDirty = false;
     this.lastHudPush = this.realTime;
 
     const cycle = computeCycleState(this.survivedSeconds);
@@ -6168,8 +6930,96 @@ export class PurgeGameEngine {
 
     const isSelva = this.mapId === 'selva';
     const isFactoria = this.mapId === 'factoria';
+    const hasBakedMap =
+      this.staticMapCache !== null &&
+      this.staticMapCache.mapId === this.map.mapId &&
+      this.staticMapCache.seed === this.map.seed;
 
-    // 1. Base textured ground (wet lawn vs. dense mossy jungle vs. industrial concrete yard)
+    ctx.save();
+    ctx.translate(-camLeft, -camTop);
+
+    if (hasBakedMap && this.staticMapCache) {
+      // ULTRA-FAST CRISP 1.0x LRU TILE POOL BLIT (~16-19 MB VRAM total, zero blur on mobile, zero GPU thrashing!)
+      const cache = this.staticMapCache;
+      cache.frameCounter++;
+      const patterns = this.getSurfacePatterns();
+      const c0 = clamp(Math.floor(camLeft / cache.tileSize), 0, cache.cols - 1);
+      const c1 = clamp(Math.floor((camLeft + w) / cache.tileSize), 0, cache.cols - 1);
+      const r0 = clamp(Math.floor(camTop / cache.tileSize), 0, cache.rows - 1);
+      const r1 = clamp(Math.floor((camTop + h) / cache.tileSize), 0, cache.rows - 1);
+
+      // Fill any tiny out-of-bounds camera margin
+      if (camLeft < 0 || camTop < 0 || camLeft + w > this.map.width || camTop + h > this.map.height) {
+        ctx.fillStyle = isFactoria ? '#151920' : isSelva ? '#08130c' : '#0c120e';
+        ctx.fillRect(camLeft, camTop, w, h);
+      }
+
+      for (let r = r0; r <= r1; r++) {
+        for (let c = c0; c <= c1; c++) {
+          const tile = getOrBakeTile(cache, this.map, patterns, 0, c, r);
+          if (tile) {
+            ctx.drawImage(tile.canvas, tile.worldX, tile.worldY, tile.worldW, tile.worldH);
+          }
+        }
+      }
+
+      if (activeFloor === 0) {
+        // Dynamic animated river currents (La Selva)
+        if (this.map.riverRect) {
+          const rv = this.map.riverRect;
+          if (this.isVisible(rv.x - 40, rv.y, rv.w + 40, rv.h, camLeft, camTop, w, h)) {
+            ctx.strokeStyle = 'rgba(125,211,252,0.12)';
+            ctx.lineWidth = 2;
+            const startY = Math.floor((camTop - 120) / 140) * 140;
+            const endY = camTop + h + 140;
+            const flowOffset = (this.realTime * 42) % 140;
+            for (let wy = startY; wy < endY; wy += 140) {
+              for (let col = 0; col < 5; col++) {
+                const wx = rv.x + 48 + col * 104 + Math.sin((wy + col * 60) * 0.01) * 18;
+                const y0 = wy + flowOffset + (col % 2) * 55;
+                ctx.beginPath();
+                ctx.moveTo(wx, y0);
+                ctx.quadraticCurveTo(wx + 8, y0 + 28, wx - 4, y0 + 58);
+                ctx.stroke();
+              }
+            }
+            ctx.strokeStyle = 'rgba(186,230,253,0.16)';
+            ctx.lineWidth = 3;
+            ctx.beginPath();
+            ctx.moveTo(rv.x + 2, Math.max(rv.y, camTop - 20));
+            ctx.lineTo(rv.x + 2, Math.min(rv.y + rv.h, camTop + h + 20));
+            ctx.stroke();
+          }
+        }
+
+        // Dynamic power-plant hazard indicator (blue when powered, red when off)
+        if (isFactoria) {
+          for (const s of this.map.shelters) {
+            if (s.category !== 'power_plant') continue;
+            const b = s.bounds;
+            if (!this.isVisible(b.x, b.y, b.w, b.h, camLeft, camTop, w, h)) continue;
+            ctx.strokeStyle = this.factoryPowerOn ? 'rgba(56,189,248,0.38)' : 'rgba(239,68,68,0.42)';
+            ctx.lineWidth = 4;
+            ctx.strokeRect(b.x + 26, b.y + 26, b.w - 52, b.h - 52);
+            ctx.fillStyle = this.factoryPowerOn ? 'rgba(56,189,248,0.12)' : 'rgba(239,68,68,0.12)';
+            ctx.fillRect(b.x + b.w * 0.34, b.y + b.h * 0.3, b.w * 0.32, b.h * 0.4);
+          }
+        }
+      } else {
+        // Floor 1: dim exterior below and blit sparse Floor-1 tiles
+        ctx.fillStyle = 'rgba(3,5,10,0.74)';
+        ctx.fillRect(camLeft, camTop, w, h);
+        for (let r = r0; r <= r1; r++) {
+          for (let c = c0; c <= c1; c++) {
+            const tile = getOrBakeTile(cache, this.map, patterns, 1, c, r);
+            if (tile) {
+              ctx.drawImage(tile.canvas, tile.worldX, tile.worldY, tile.worldW, tile.worldH);
+            }
+          }
+        }
+      }
+    } else {
+    // 1. Base textured ground (fallback for title tour before match bake)
     ctx.fillStyle = this.isMobileDevice
       ? isFactoria
         ? '#151920'
@@ -6181,8 +7031,6 @@ export class PurgeGameEngine {
         : isSelva
           ? this.jungleGroundPattern ?? '#08130c'
           : this.grassPattern ?? '#0c120e';
-    ctx.save();
-    ctx.translate(-camLeft, -camTop);
     ctx.fillRect(camLeft, camTop, w, h);
 
     // 2. Sidewalks + Roads (Vecindario asphalt vs. Selva muddy trails vs. La Factoría concrete lanes)
@@ -6501,6 +7349,7 @@ export class PurgeGameEngine {
       }
       ctx.restore();
     }
+    } // end else (!hasBakedMap)
 
     // 4. Persistent Blood Decals
     for (const bd of this.bloodDecals) {
@@ -6520,17 +7369,18 @@ export class PurgeGameEngine {
       ctx.restore();
     }
 
-    // 5. Staircases
-    for (const st of this.map.stairs) {
-      if (!this.isVisible(st.x, st.y, st.w, st.h, camLeft, camTop, w, h)) continue;
-      this.drawStaircase(ctx, st, activeFloor);
-    }
+    // 5. Staircases & 6. Hiding Zones (already baked into static chunks when hasBakedMap!)
+    if (!hasBakedMap) {
+      for (const st of this.map.stairs) {
+        if (!this.isVisible(st.x, st.y, st.w, st.h, camLeft, camTop, w, h)) continue;
+        this.drawStaircase(ctx, st, activeFloor);
+      }
 
-    // 6. Hiding Zones (bushes, shadows, wardrobes, beds, lockers)
-    for (const hz of this.map.hidingZones) {
-      if (hz.floor !== activeFloor) continue;
-      if (!this.isVisible(hz.x - hz.radius - 10, hz.y - hz.radius - 10, (hz.radius + 10) * 2, (hz.radius + 10) * 2, camLeft, camTop, w, h)) continue;
-      this.drawHidingZone(ctx, hz);
+      for (const hz of this.map.hidingZones) {
+        if (hz.floor !== activeFloor) continue;
+        if (!this.isVisible(hz.x - hz.radius - 10, hz.y - hz.radius - 10, (hz.radius + 10) * 2, (hz.radius + 10) * 2, camLeft, camTop, w, h)) continue;
+        this.drawHidingZone(ctx, hz);
+      }
     }
 
     // 6b. Interactive Puzzle Terminals (both Floor 0 & Floor 1!)
@@ -6554,8 +7404,8 @@ export class PurgeGameEngine {
       this.drawCraftingStation(ctx, st);
     }
 
-    // 6e. La Factoría Ventilation Duct Network & Floor Grates (Floor 0)
-    if (activeFloor === 0 && this.map.vents.length > 0) {
+    // 6e. La Factoría Ventilation Duct Network (static base is baked; draw bright cyan overlay only when inside duct!)
+    if (activeFloor === 0 && this.map.vents.length > 0 && (!hasBakedMap || this.player.inVent)) {
       this.drawVentNetwork(ctx, camLeft, camTop, w, h);
     }
 
@@ -6601,18 +7451,21 @@ export class PurgeGameEngine {
       this.drawPickup(ctx, pk);
     }
 
-    // 9. Doorways & Barricades
+    // 9. Doorways & Barricades (unbarricaded thresholds already baked into chunks!)
     for (const d of this.map.doorways) {
       if (d.floor !== activeFloor) continue;
+      if (hasBakedMap && d.barricadeHp <= 0) continue;
       if (!this.isVisible(d.x - 10, d.y - 10, d.w + 20, d.h + 20, camLeft, camTop, w, h)) continue;
       this.drawDoorway(ctx, d);
     }
 
-    // 10. Walls, Realistic Wrecked Cars & Architecture
-    for (const wall of this.map.walls) {
-      if (wall.floor !== activeFloor) continue;
-      if (!this.isVisible(wall.x - 14, wall.y - 14, wall.w + 28, wall.h + 28, camLeft, camTop, w, h)) continue;
-      this.drawWall(ctx, wall);
+    // 10. Walls, Realistic Wrecked Cars & Architecture (already pre-baked into static chunks!)
+    if (!hasBakedMap) {
+      for (const wall of this.map.walls) {
+        if (wall.floor !== activeFloor) continue;
+        if (!this.isVisible(wall.x - 14, wall.y - 14, wall.w + 28, wall.h + 28, camLeft, camTop, w, h)) continue;
+        this.drawWall(ctx, wall);
+      }
     }
 
     // 10b. El Gigante Wall-Breach Shatter Animations & Permanent Rubble Holes
@@ -6635,10 +7488,12 @@ export class PurgeGameEngine {
       for (const lamp of this.map.streetLamps) {
         if (!this.isVisible(lamp.x - 18, lamp.y - 18, 36, 36, camLeft, camTop, w, h)) continue;
         const on = !lamp.broken && sectorPower[lamp.sector];
-        ctx.fillStyle = '#0d1016';
-        ctx.beginPath();
-        ctx.arc(lamp.x, lamp.y, 6, 0, Math.PI * 2);
-        ctx.fill();
+        if (!hasBakedMap) {
+          ctx.fillStyle = '#0d1016';
+          ctx.beginPath();
+          ctx.arc(lamp.x, lamp.y, 6, 0, Math.PI * 2);
+          ctx.fill();
+        }
         ctx.fillStyle = on ? '#f6b756' : '#334155';
         ctx.beginPath();
         ctx.arc(lamp.x, lamp.y, 3.2, 0, Math.PI * 2);
@@ -7829,6 +8684,54 @@ export class PurgeGameEngine {
 
   private drawPickup(ctx: CanvasRenderingContext2D, pk: WorldMap['pickups'][number]): void {
     const bob = Math.sin(this.realTime * 4 + pk.x) * 2.5;
+    const cachedSprite = this.entitySprites?.pickups.get(getPickupSpriteKey(pk));
+    if (cachedSprite) {
+      const px = pk.x;
+      const py = pk.y + bob;
+      // Optional animated pulse ring for high-priority quest/power-up items
+      if (pk.kind === 'escape_part') {
+        const pulse = 0.5 + 0.5 * Math.sin(this.realTime * 5.5);
+        ctx.strokeStyle = `rgba(255,255,255,${0.55 + pulse * 0.4})`;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(px, py, 19 + pulse * 2.5, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (pk.kind === 'car_key') {
+        const pulse = 0.5 + 0.5 * Math.sin(this.realTime * 7);
+        ctx.strokeStyle = `rgba(250,204,21,${0.55 + pulse * 0.45})`;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(px, py, 16 + pulse * 2.5, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (pk.kind === 'tablet_cctv') {
+        ctx.strokeStyle = 'rgba(56,189,248,0.8)';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(px, py, 17 + Math.sin(this.realTime * 6) * 2, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (pk.kind === 'map_light') {
+        ctx.strokeStyle = 'rgba(253,224,71,0.85)';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(px, py, 17 + Math.sin(this.realTime * 7) * 2.5, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (pk.kind === 'code_note') {
+        ctx.strokeStyle = 'rgba(192,132,252,0.85)';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(px, py, 17 + Math.sin(this.realTime * 6) * 2, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.drawImage(
+        cachedSprite,
+        px - SPRITE_SIZES.pickupW * 0.5,
+        py - 44,
+        SPRITE_SIZES.pickupW,
+        SPRITE_SIZES.pickupH
+      );
+      return;
+    }
+
     ctx.save();
     ctx.translate(pk.x, pk.y + bob);
 
@@ -8228,6 +9131,49 @@ export class PurgeGameEngine {
     ctx: CanvasRenderingContext2D,
     rp: RemotePlayerSync & { swingTimer?: number; swingDuration?: number; swingDir?: number }
   ): void {
+    // If this teammate is crawling inside a ventilation duct, ALWAYS render them in the unmistakable
+    // cyan circle + directional arrow silhouette so everyone immediately knows they are underground in a duct!
+    if (rp.inVent) {
+      ctx.save();
+      ctx.translate(rp.x, rp.y);
+      ctx.fillStyle = 'rgba(14,165,233,0.28)';
+      ctx.beginPath();
+      ctx.arc(0, 0, 16 + Math.sin(this.realTime * 5) * 2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(0, 0, 11, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.save();
+      ctx.rotate(rp.facing);
+      ctx.fillStyle = '#bae6fd';
+      ctx.beginPath();
+      ctx.moveTo(10, 0);
+      ctx.lineTo(-4, -5);
+      ctx.lineTo(-4, 5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+
+      const hpPct = clamp(rp.hp / Math.max(1, rp.maxHp), 0, 1);
+      ctx.fillStyle = 'rgba(0,0,0,0.72)';
+      ctx.fillRect(-18, -26, 36, 4);
+      ctx.fillStyle = hpPct > 0.4 ? '#38bdf8' : '#dc2626';
+      ctx.fillRect(-18, -26, 36 * hpPct, 4);
+
+      ctx.font = '700 11px "Barlow Condensed", sans-serif';
+      ctx.textAlign = 'center';
+      const label = rp.paused ? `${rp.name} (DUCTO · PAUSA)` : `${rp.name} · DUCTO`;
+      ctx.fillStyle = 'rgba(0,0,0,0.9)';
+      ctx.fillText(label, 1, -30);
+      ctx.fillStyle = '#7dd3fc';
+      ctx.fillText(label, 0, -31);
+      ctx.restore();
+      return;
+    }
+
     const skin = getPlayerSkin(rp.skinId);
     const radius = 15;
     const stride = Math.sin(rp.walkCycle ?? 0) * 3.4;
@@ -8817,6 +9763,100 @@ export class PurgeGameEngine {
   }
 
   private drawSuperBoss(ctx: CanvasRenderingContext2D, boss: SuperBossState): void {
+    const bossSprite = this.entitySprites?.bossBodies.get(boss.kind);
+    if (bossSprite) {
+      const pulse = 0.5 + 0.5 * Math.sin(this.realTime * 6);
+      ctx.save();
+      ctx.translate(boss.x, boss.y);
+
+      if (boss.kind === 'camioneta') {
+        ctx.strokeStyle = `rgba(239,68,68,${0.45 + pulse * 0.45})`;
+        ctx.lineWidth = 3.5;
+        ctx.beginPath();
+        ctx.arc(0, 0, boss.radius + 18 + pulse * 7, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.rotate(boss.facing);
+        const half = SPRITE_SIZES.bossLogical * 0.5;
+        ctx.drawImage(bossSprite, -half, -half, SPRITE_SIZES.bossLogical, SPRITE_SIZES.bossLogical);
+        ctx.fillStyle = pulse > 0.5 ? '#ef4444' : '#f59e0b';
+        ctx.beginPath();
+        ctx.arc(4, 0, 5.5, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (boss.kind === 'gigante') {
+        ctx.save();
+        ctx.rotate(boss.facing);
+        ctx.fillStyle = 'rgba(220,38,38,0.12)';
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.arc(0, 0, 520, -GIGANTE_VISION_HALF_ANGLE, GIGANTE_VISION_HALF_ANGLE);
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(239,68,68,0.28)';
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.arc(0, 0, 520, -GIGANTE_VISION_HALF_ANGLE, GIGANTE_VISION_HALF_ANGLE);
+        ctx.stroke();
+        ctx.restore();
+
+        ctx.strokeStyle = `rgba(239,68,68,${0.4 + pulse * 0.45})`;
+        ctx.lineWidth = 3.5;
+        ctx.beginPath();
+        ctx.arc(0, 0, boss.radius + 14 + pulse * 8, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.fillStyle = 'rgba(0,0,0,0.68)';
+        ctx.beginPath();
+        ctx.ellipse(4, 9, boss.radius * 1.25, boss.radius * 0.92, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.rotate(boss.facing);
+        const sway = Math.sin(boss.walkCycle) * 2.2;
+        const half = SPRITE_SIZES.bossLogical * 0.5;
+        ctx.drawImage(bossSprite, -half, -half + sway, SPRITE_SIZES.bossLogical, SPRITE_SIZES.bossLogical);
+      } else {
+        ctx.strokeStyle = `rgba(168,85,247,${0.5 + pulse * 0.45})`;
+        ctx.lineWidth = 3;
+        ctx.setLineDash([8, 6]);
+        ctx.beginPath();
+        ctx.arc(0, 0, boss.radius + 14 + pulse * 6, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = 'rgba(88,28,135,0.34)';
+        ctx.beginPath();
+        ctx.arc(0, 0, boss.radius + 10, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.rotate(boss.facing);
+        const half = SPRITE_SIZES.bossLogical * 0.5;
+        ctx.drawImage(bossSprite, -half, -half, SPRITE_SIZES.bossLogical, SPRITE_SIZES.bossLogical);
+      }
+      ctx.restore();
+
+      const labelSprite = this.entitySprites?.bossLabels.get(boss.name.toUpperCase());
+      if (labelSprite) {
+        ctx.drawImage(labelSprite, boss.x - 90, boss.y - boss.radius - 26, 180, 20);
+      } else {
+        ctx.fillStyle = '#ffffff';
+        ctx.font = '700 12px "Barlow Condensed", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(boss.name.toUpperCase(), boss.x, boss.y - boss.radius - 16);
+      }
+
+      if (this.player.enemyBlindTimer > 0) {
+        ctx.save();
+        ctx.strokeStyle = 'rgba(254,249,195,0.88)';
+        ctx.lineWidth = 2.4;
+        ctx.setLineDash([6, 5]);
+        ctx.beginPath();
+        ctx.arc(boss.x, boss.y, boss.radius + 10, this.realTime * 4, this.realTime * 4 + Math.PI * 1.6);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.restore();
+        const blindedBadge = this.entitySprites?.badges.blinded;
+        if (blindedBadge) {
+          ctx.drawImage(blindedBadge, boss.x - 28, boss.y - boss.radius - 40, 56, 16);
+        }
+      }
+      return;
+    }
+
     ctx.save();
     ctx.translate(boss.x, boss.y);
     const pulse = 0.5 + 0.5 * Math.sin(this.realTime * 6);
@@ -9023,10 +10063,90 @@ export class PurgeGameEngine {
       ctx.fillRect(-4, -k.radius * 0.5, 5, k.radius);
       ctx.restore();
 
-      ctx.fillStyle = '#fef08a';
-      ctx.font = '700 10px "Barlow Condensed", sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText('MORIBUNDO', k.x, k.y - k.radius - 10);
+      const moriBadge = this.entitySprites?.badges.moribundo;
+      if (moriBadge) {
+        ctx.drawImage(moriBadge, k.x - 36, k.y - k.radius - 20, 72, 16);
+      } else {
+        ctx.fillStyle = '#fef08a';
+        ctx.font = '700 10px "Barlow Condensed", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('MORIBUNDO', k.x, k.y - k.radius - 10);
+      }
+      return;
+    }
+
+    const bodySprite =
+      k.state !== 'telegraph'
+        ? this.entitySprites?.killerBodies.get(`${k.archetype}:${k.hitFlash > 0 ? 1 : 0}`)
+        : undefined;
+    if (bodySprite) {
+      ctx.save();
+      ctx.translate(k.x, k.y);
+
+      if (k.state === 'attack') {
+        ctx.strokeStyle = `rgba(239,68,68,${0.48 + k.windupProgress * 0.52})`;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(0, 0, k.radius + 7 + k.windupProgress * 6, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (k.state === 'stunned') {
+        ctx.strokeStyle = 'rgba(250,204,21,0.85)';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.arc(0, 0, k.radius + 7, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (k.state === 'chase' || k.state === 'flank') {
+        ctx.strokeStyle = k.category === 'cultist' ? 'rgba(192,132,252,0.45)' : 'rgba(220,38,38,0.36)';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(0, 0, k.radius + 5, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      ctx.fillStyle = 'rgba(0,0,0,0.56)';
+      ctx.beginPath();
+      ctx.ellipse(2, 5, k.radius * 1.15, k.radius * 0.82, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.rotate(k.facing);
+      const sway = Math.sin(k.walkCycle) * 1.4;
+      const half = SPRITE_SIZES.killerLogical * 0.5;
+      ctx.drawImage(bodySprite, -half, -half + sway, SPRITE_SIZES.killerLogical, SPRITE_SIZES.killerLogical);
+      ctx.restore();
+
+      if (k.hp < k.maxHp) {
+        const bw = 32;
+        ctx.fillStyle = 'rgba(0,0,0,0.75)';
+        ctx.fillRect(k.x - bw * 0.5, k.y - k.radius - 12, bw, 4);
+        ctx.fillStyle = '#ef4444';
+        ctx.fillRect(k.x - bw * 0.5, k.y - k.radius - 12, bw * (k.hp / k.maxHp), 4);
+      }
+
+      const badges = this.entitySprites?.badges;
+      if (this.player.enemyBlindTimer > 0 && k.state !== 'downed') {
+        ctx.save();
+        ctx.strokeStyle = 'rgba(254,249,195,0.82)';
+        ctx.lineWidth = 2;
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        ctx.arc(k.x, k.y, k.radius + 7, this.realTime * 5, this.realTime * 5 + Math.PI * 1.5);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.restore();
+        if (badges) ctx.drawImage(badges.blinded, k.x - 28, k.y - k.radius - 25, 56, 16);
+      } else if (k.state === 'chase' || k.state === 'flank') {
+        if (badges) {
+          ctx.drawImage(
+            k.category === 'cultist' ? badges.alertPurple : badges.alertRed,
+            k.x - 10,
+            k.y - k.radius - 27,
+            20,
+            20
+          );
+        }
+      } else if (k.state === 'sabotage') {
+        if (badges) ctx.drawImage(badges.sabotage, k.x - 10, k.y - k.radius - 26, 20, 20);
+      }
       return;
     }
 
@@ -9314,6 +10434,25 @@ export class PurgeGameEngine {
               0.96
             );
 
+    // Fast path: when the whole map is brightly lit (Bengala or La Factoría with power ON & flashlight off),
+    // skip the offscreen destination-out render-target pass completely!
+    const specForFast = this.getSpectatedRemotePlayer();
+    const flashOnForFast = specForFast
+      ? specForFast.flashlightOn && !specForFast.hiding && !specForFast.inVent
+      : this.player.flashlightOn && this.player.battery > 0.2 && !this.player.hidingSpotId && !this.player.inVent;
+    if (!this.cctvOpen && (fullMapLit || (isFactoria && this.factoryPowerOn && !flashOnForFast))) {
+      this.ctx.fillStyle = `rgba(20,28,38,${effectiveDarkness * 0.72})`;
+      this.ctx.fillRect(0, 0, this.viewW, this.viewH);
+      return;
+    }
+
+    // On mobile, re-rasterize the offscreen lightCanvas at 30Hz (every 2nd frame) while blitting at 60fps
+    this.lightFrameSkip++;
+    if (this.isMobileDevice && (this.lightFrameSkip & 1) === 0 && this.player.muzzleFlashTimer <= 0) {
+      this.ctx.drawImage(this.lightCanvas, 0, 0, this.viewW, this.viewH);
+      return;
+    }
+
     lctx.globalCompositeOperation = 'source-over';
     lctx.clearRect(0, 0, lw, lh);
     lctx.fillStyle =
@@ -9356,6 +10495,10 @@ export class PurgeGameEngine {
       if (this.coopActive && this.remotePlayers.size > 0) {
         for (const rp of this.remotePlayers.values()) {
           if (!rp.alive || rp.hiding || rp.floor !== activeFloor || (spec && rp.id === spec.id)) continue;
+          if (rp.inVent) {
+            punchGlow(rp.x, rp.y, 52, 0.55);
+            continue;
+          }
           punchGlow(rp.x, rp.y, 84, 0.78);
           if (rp.muzzleFlash) {
             punchGlow(rp.x, rp.y, 240, 0.95);
@@ -9372,46 +10515,13 @@ export class PurgeGameEngine {
       }
 
       if (viewFlashOn) {
-        const rays = this.isMobileDevice ? 12 : 26;
+        const rays = this.qualityLevel >= 2 ? 10 : this.isMobileDevice ? 14 : 24;
         const halfCone = 0.44;
         const maxDist = !spec && this.player.battery < 15 ? 260 : 420;
         const px = (viewX - camLeft) * scaleX;
         const py = (viewY - camTop) * scaleY;
 
-        // Spatial pre-filter: scan walls & barricaded doorways ONCE instead of per ray
-        const rMinX = viewX - maxDist;
-        const rMaxX = viewX + maxDist;
-        const rMinY = viewY - maxDist;
-        const rMaxY = viewY + maxDist;
-        const localWalls = [];
-        for (let wi = 0; wi < this.map.walls.length; wi++) {
-          const wObj = this.map.walls[wi];
-          if (
-            wObj.floor === activeFloor &&
-            wObj.blocksLight &&
-            wObj.x <= rMaxX &&
-            wObj.x + wObj.w >= rMinX &&
-            wObj.y <= rMaxY &&
-            wObj.y + wObj.h >= rMinY
-          ) {
-            localWalls.push(wObj);
-          }
-        }
-        const localDoorways = [];
-        for (let di = 0; di < this.map.doorways.length; di++) {
-          const dObj = this.map.doorways[di];
-          if (
-            dObj.floor === activeFloor &&
-            dObj.barricadeHp > 0 &&
-            dObj.x <= rMaxX &&
-            dObj.x + dObj.w >= rMinX &&
-            dObj.y <= rMaxY &&
-            dObj.y + dObj.h >= rMinY
-          ) {
-            localDoorways.push(dObj);
-          }
-        }
-
+        // Uses SpatialWallIndex directly inside castLightRay (zero per-frame array allocations!)
         lctx.beginPath();
         lctx.moveTo(px, py);
         for (let i = 0; i <= rays; i++) {
@@ -9421,8 +10531,8 @@ export class PurgeGameEngine {
             viewY,
             ang,
             maxDist,
-            localWalls,
-            localDoorways,
+            this.map.walls,
+            this.map.doorways,
             activeFloor
           );
           lctx.lineTo((hit.x - camLeft) * scaleX, (hit.y - camTop) * scaleY);

@@ -528,25 +528,27 @@ export function createSpawnerState(mapId: MapId = 'vecindario'): KillerSpawnerSt
 }
 
 function getDifficultyMultipliers(difficulty: DifficultyLevel): { speed: number; hp: number; vision: number } {
-  if (difficulty === 'pesadilla') return { speed: 1.22, hp: 1.32, vision: 1.18 };
-  if (difficulty === 'dificil') return { speed: 1.12, hp: 1.16, vision: 1.09 };
-  return { speed: 1.05, hp: 1.0, vision: 1.0 };
+  if (difficulty === 'pesadilla') return { speed: 1.24, hp: 1.32, vision: 1.2 };
+  if (difficulty === 'dificil') return { speed: 1.15, hp: 1.18, vision: 1.12 };
+  return { speed: 1.04, hp: 1.0, vision: 1.0 };
 }
 
 export function getSabotageCooldownForDifficulty(difficulty: DifficultyLevel): number {
-  if (difficulty === 'pesadilla') return 30;
-  if (difficulty === 'dificil') return 54;
-  return 88; // Calm, fair blackout pacing on Normal
+  if (difficulty === 'pesadilla') return 24;
+  if (difficulty === 'dificil') return 40;
+  return 240; // Normal: power almost never goes out
 }
 
 export function getInitialSabotageDelay(difficulty: DifficultyLevel): number {
-  if (difficulty === 'pesadilla') return 18 + Math.random() * 14;
-  if (difficulty === 'dificil') return 34 + Math.random() * 20;
-  return 54 + Math.random() * 30;
+  if (difficulty === 'pesadilla') return 12 + Math.random() * 10;
+  if (difficulty === 'dificil') return 22 + Math.random() * 14;
+  return 180 + Math.random() * 60;
 }
 
 export function getMaxSabotagingKillers(difficulty: DifficultyLevel): number {
-  return difficulty === 'pesadilla' ? 2 : 1;
+  if (difficulty === 'pesadilla') return 3;
+  if (difficulty === 'dificil') return 2;
+  return 1;
 }
 
 function instantiateKiller(
@@ -717,32 +719,40 @@ export function stepKillerSpawner(
   return spawned;
 }
 
-export function buildNavGrid(map: WorldMap, cellSize = 120): NavGrid {
+export function buildNavGrid(map: WorldMap, cellSize = 80): NavGrid {
   const cols = Math.ceil(map.width / cellSize);
   const rows = Math.ceil(map.height / cellSize);
   const blocked = new Uint8Array(cols * rows);
 
-  for (let r = 0; r < rows; r++) {
-    const cy = r * cellSize + cellSize * 0.5;
-    for (let c = 0; c < cols; c++) {
-      const cx = c * cellSize + cellSize * 0.5;
-      let inDoor = false;
-      for (const d of map.doorways) {
-        if (d.floor !== 0) continue;
-        if (cx >= d.x - 18 && cx <= d.x + d.w + 18 && cy >= d.y - 18 && cy <= d.y + d.h + 18) {
-          inDoor = true;
-          break;
-        }
+  // Rasterize Floor-0 walls into EVERY overlapping grid cell so thin walls are NEVER missed!
+  for (let i = 0; i < map.walls.length; i++) {
+    const w = map.walls[i];
+    if (w.floor !== 0) continue;
+    const pad = w.kind === 'car' ? 14 : 12;
+    const c0 = clamp(Math.floor((w.x - pad) / cellSize), 0, cols - 1);
+    const c1 = clamp(Math.floor((w.x + w.w + pad) / cellSize), 0, cols - 1);
+    const r0 = clamp(Math.floor((w.y - pad) / cellSize), 0, rows - 1);
+    const r1 = clamp(Math.floor((w.y + w.h + pad) / cellSize), 0, rows - 1);
+    for (let r = r0; r <= r1; r++) {
+      const rowOff = r * cols;
+      for (let c = c0; c <= c1; c++) {
+        blocked[rowOff + c] = 1;
       }
-      if (inDoor) continue;
+    }
+  }
 
-      for (const w of map.walls) {
-        if (w.floor !== 0) continue;
-        const pad = w.kind === 'car' ? 12 : 10;
-        if (cx >= w.x - pad && cx <= w.x + w.w + pad && cy >= w.y - pad && cy <= w.y + w.h + pad) {
-          blocked[r * cols + c] = 1;
-          break;
-        }
+  // Clear cells intersecting Floor-0 doorway openings so enemies always route cleanly through doors
+  for (let i = 0; i < map.doorways.length; i++) {
+    const d = map.doorways[i];
+    if (d.floor !== 0) continue;
+    const c0 = clamp(Math.floor((d.x - 16) / cellSize), 0, cols - 1);
+    const c1 = clamp(Math.floor((d.x + d.w + 16) / cellSize), 0, cols - 1);
+    const r0 = clamp(Math.floor((d.y - 16) / cellSize), 0, rows - 1);
+    const r1 = clamp(Math.floor((d.y + d.h + 16) / cellSize), 0, rows - 1);
+    for (let r = r0; r <= r1; r++) {
+      const rowOff = r * cols;
+      for (let c = c0; c <= c1; c++) {
+        blocked[rowOff + c] = 0;
       }
     }
   }
@@ -766,14 +776,66 @@ export function unblockNavGridAt(grid: NavGrid, x: number, y: number, radius = 9
   }
 }
 
+// Reusable zero-GC scratch buffers and flat binary min-heap for A* pathfinding
+let navScratchCap = 0;
+let navGScore = new Float32Array(0);
+let navCameFrom = new Int32Array(0);
+let navSeenGen = new Int32Array(0);
+let navClosedGen = new Int32Array(0);
+let navSearchGen = 0;
+let navHeapIdx = new Int32Array(512);
+let navHeapF = new Float32Array(512);
+
+const NAV_DIRS: readonly [number, number, number][] = [
+  [1, 0, 1],
+  [-1, 0, 1],
+  [0, 1, 1],
+  [0, -1, 1],
+  [1, 1, 1.41],
+  [-1, 1, 1.41],
+  [1, -1, 1.41],
+  [-1, -1, 1.41],
+];
+
+function ensureNavScratch(total: number): number {
+  if (total > navScratchCap) {
+    navScratchCap = total;
+    navGScore = new Float32Array(total);
+    navCameFrom = new Int32Array(total);
+    navSeenGen = new Int32Array(total);
+    navClosedGen = new Int32Array(total);
+    navSearchGen = 0;
+  }
+  navSearchGen++;
+  if (navSearchGen >= 0x7ffffff0) {
+    navSeenGen.fill(0);
+    navClosedGen.fill(0);
+    navSearchGen = 1;
+  }
+  return navSearchGen;
+}
+
+function ensureNavHeap(needed: number): void {
+  if (needed <= navHeapIdx.length) return;
+  const nextCap = Math.max(needed, navHeapIdx.length * 2);
+  const nextIdx = new Int32Array(nextCap);
+  const nextF = new Float32Array(nextCap);
+  nextIdx.set(navHeapIdx);
+  nextF.set(navHeapF);
+  navHeapIdx = nextIdx;
+  navHeapF = nextF;
+}
+
 export function findNavPath(
   grid: NavGrid,
   sx: number,
   sy: number,
   gx: number,
   gy: number,
-  maxExpansions = 160
+  maxExpansions = 420
 ): Vec2[] {
+  if (grid.cols <= 0 || grid.rows <= 0) return [{ x: gx, y: gy }];
+
   const sc = clamp(Math.floor(sx / grid.cellSize), 0, grid.cols - 1);
   const sr = clamp(Math.floor(sy / grid.cellSize), 0, grid.rows - 1);
   const gc = clamp(Math.floor(gx / grid.cellSize), 0, grid.cols - 1);
@@ -782,64 +844,98 @@ export function findNavPath(
   if (sc === gc && sr === gr) return [{ x: gx, y: gy }];
 
   const total = grid.cols * grid.rows;
-  const gScore = new Float32Array(total);
-  gScore.fill(1e9);
-  const cameFrom = new Int32Array(total);
-  cameFrom.fill(-1);
-  const closed = new Uint8Array(total);
+  const gen = ensureNavScratch(total);
 
   const startIdx = sr * grid.cols + sc;
   const goalIdx = gr * grid.cols + gc;
-  gScore[startIdx] = 0;
+  navSeenGen[startIdx] = gen;
+  navGScore[startIdx] = 0;
+  navCameFrom[startIdx] = -1;
 
-  const open: { idx: number; f: number }[] = [{ idx: startIdx, f: Math.hypot(gc - sc, gr - sr) }];
-  const dirs = [
-    [1, 0, 1], [-1, 0, 1], [0, 1, 1], [0, -1, 1],
-    [1, 1, 1.41], [-1, 1, 1.41], [1, -1, 1.41], [-1, -1, 1.41],
-  ];
+  let heapSize = 0;
+  const startH = Math.hypot(gc - sc, gr - sr);
+  navHeapIdx[0] = startIdx;
+  navHeapF[0] = startH;
+  heapSize = 1;
 
   let expansions = 0;
   let bestIdx = startIdx;
-  let bestH = Math.hypot(gc - sc, gr - sr);
+  let bestH = startH;
 
-  while (open.length > 0 && expansions < maxExpansions) {
-    let minPos = 0;
-    for (let i = 1; i < open.length; i++) {
-      if (open[i].f < open[minPos].f) minPos = i;
+  while (heapSize > 0 && expansions < maxExpansions) {
+    // Pop minimum f-score node from binary min-heap
+    const curIdx = navHeapIdx[0];
+    heapSize--;
+    if (heapSize > 0) {
+      const lastIdx = navHeapIdx[heapSize];
+      const lastF = navHeapF[heapSize];
+      let pos = 0;
+      const halfHeap = heapSize >> 1;
+      while (pos < halfHeap) {
+        let child = (pos << 1) + 1;
+        const right = child + 1;
+        if (right < heapSize && navHeapF[right] < navHeapF[child]) {
+          child = right;
+        }
+        if (lastF <= navHeapF[child]) break;
+        navHeapIdx[pos] = navHeapIdx[child];
+        navHeapF[pos] = navHeapF[child];
+        pos = child;
+      }
+      navHeapIdx[pos] = lastIdx;
+      navHeapF[pos] = lastF;
     }
-    const cur = open[minPos];
-    open.splice(minPos, 1);
 
-    if (closed[cur.idx]) continue;
-    closed[cur.idx] = 1;
+    if (navClosedGen[curIdx] === gen) continue;
+    navClosedGen[curIdx] = gen;
     expansions++;
 
-    if (cur.idx === goalIdx) {
+    if (curIdx === goalIdx) {
       bestIdx = goalIdx;
       break;
     }
 
-    const cr = Math.floor(cur.idx / grid.cols);
-    const cc = cur.idx % grid.cols;
+    const cr = Math.floor(curIdx / grid.cols);
+    const cc = curIdx % grid.cols;
     const ch = Math.hypot(gc - cc, gr - cr);
     if (ch < bestH) {
       bestH = ch;
-      bestIdx = cur.idx;
+      bestIdx = curIdx;
     }
 
-    for (let d = 0; d < dirs.length; d++) {
-      const nc = cc + dirs[d][0];
-      const nr = cr + dirs[d][1];
+    const curG = navGScore[curIdx];
+    for (let d = 0; d < NAV_DIRS.length; d++) {
+      const dc = NAV_DIRS[d][0];
+      const dr = NAV_DIRS[d][1];
+      const nc = cc + dc;
+      const nr = cr + dr;
       if (nc < 0 || nc >= grid.cols || nr < 0 || nr >= grid.rows) continue;
       const nIdx = nr * grid.cols + nc;
-      if (closed[nIdx]) continue;
+      if (navClosedGen[nIdx] === gen) continue;
       if (grid.blocked[nIdx] && nIdx !== goalIdx) continue;
+      // Prevent diagonal corner-cutting straight through thin building walls
+      if (dc !== 0 && dr !== 0) {
+        if (grid.blocked[cr * grid.cols + nc] || grid.blocked[nr * grid.cols + cc]) continue;
+      }
 
-      const tentativeG = gScore[cur.idx] + dirs[d][2];
-      if (tentativeG < gScore[nIdx]) {
-        gScore[nIdx] = tentativeG;
-        cameFrom[nIdx] = cur.idx;
-        open.push({ idx: nIdx, f: tentativeG + Math.hypot(gc - nc, gr - nr) });
+      const tentativeG = curG + NAV_DIRS[d][2];
+      if (navSeenGen[nIdx] !== gen || tentativeG < navGScore[nIdx]) {
+        navSeenGen[nIdx] = gen;
+        navGScore[nIdx] = tentativeG;
+        navCameFrom[nIdx] = curIdx;
+        const f = tentativeG + Math.hypot(gc - nc, gr - nr);
+
+        ensureNavHeap(heapSize + 1);
+        let pos = heapSize++;
+        while (pos > 0) {
+          const parent = (pos - 1) >> 1;
+          if (f >= navHeapF[parent]) break;
+          navHeapIdx[pos] = navHeapIdx[parent];
+          navHeapF[pos] = navHeapF[parent];
+          pos = parent;
+        }
+        navHeapIdx[pos] = nIdx;
+        navHeapF[pos] = f;
       }
     }
   }
@@ -847,11 +943,11 @@ export function findNavPath(
   const rev: Vec2[] = [];
   let node = bestIdx;
   let guard = 0;
-  while (node !== -1 && node !== startIdx && guard++ < 64) {
+  while (node !== -1 && node !== startIdx && guard++ < 160) {
     const r = Math.floor(node / grid.cols);
     const c = node % grid.cols;
     rev.push({ x: c * grid.cellSize + grid.cellSize * 0.5, y: r * grid.cellSize + grid.cellSize * 0.5 });
-    node = cameFrom[node];
+    node = navCameFrom[node];
   }
   rev.reverse();
   if (bestIdx === goalIdx) rev.push({ x: gx, y: gy });
@@ -1189,17 +1285,26 @@ function steerSmart(
   speed: number,
   map: WorldMap,
   navGrid: NavGrid,
-  dt: number
+  dt: number,
+  pathBudget?: { remaining: number }
 ): void {
   let aimX = tx;
   let aimY = ty;
 
-  const directLoS = hasLineOfSight(killer.x, killer.y, tx, ty, map.walls, map.doorways, killer.floor);
-  if (killer.floor === 0 && !directLoS && dist(killer.x, killer.y, tx, ty) > 105) {
+  const targetDist = dist(killer.x, killer.y, tx, ty);
+  const directLoS =
+    targetDist <= 780 &&
+    hasLineOfSight(killer.x, killer.y, tx, ty, map.walls, map.doorways, killer.floor);
+  if (killer.floor === 0 && !directLoS && targetDist > 105) {
     killer.pathRecalcTimer -= dt;
     if (killer.pathRecalcTimer <= 0 || killer.pathWaypoints.length === 0) {
-      killer.pathWaypoints = findNavPath(navGrid, killer.x, killer.y, tx, ty);
-      killer.pathRecalcTimer = 0.6;
+      if (!pathBudget || pathBudget.remaining > 0 || killer.pathWaypoints.length === 0) {
+        killer.pathWaypoints = findNavPath(navGrid, killer.x, killer.y, tx, ty);
+        killer.pathRecalcTimer = 0.6;
+        if (pathBudget) pathBudget.remaining--;
+      } else {
+        killer.pathRecalcTimer = 0.02;
+      }
     }
     while (
       killer.pathWaypoints.length > 0 &&
@@ -1218,7 +1323,7 @@ function steerSmart(
   const baseAngle = Math.atan2(aimY - killer.y, aimX - killer.x);
   let chosenAngle = baseAngle;
 
-  const probeDist = 50;
+  const probeDist = 56;
   if (
     !hasLineOfSight(
       killer.x,
@@ -1230,21 +1335,38 @@ function steerSmart(
       killer.floor
     )
   ) {
-    const offsets = [0.42, -0.42, 0.9, -0.9, 1.4, -1.4, 2.0, -2.0];
-    for (const off of offsets) {
-      const testAngle = baseAngle + off;
+    // Prefer sliding in the direction closer to the killer's current heading to avoid wall oscillation
+    const turnBias = normalizeAngle(killer.facing - baseAngle) >= 0 ? 1 : -1;
+    const mags = [0.45, 0.9, 1.35, 1.85, 2.35];
+    for (const m of mags) {
+      const firstAngle = baseAngle + m * turnBias;
       if (
         hasLineOfSight(
           killer.x,
           killer.y,
-          killer.x + Math.cos(testAngle) * probeDist,
-          killer.y + Math.sin(testAngle) * probeDist,
+          killer.x + Math.cos(firstAngle) * probeDist,
+          killer.y + Math.sin(firstAngle) * probeDist,
           map.walls,
           map.doorways,
           killer.floor
         )
       ) {
-        chosenAngle = testAngle;
+        chosenAngle = firstAngle;
+        break;
+      }
+      const secondAngle = baseAngle - m * turnBias;
+      if (
+        hasLineOfSight(
+          killer.x,
+          killer.y,
+          killer.x + Math.cos(secondAngle) * probeDist,
+          killer.y + Math.sin(secondAngle) * probeDist,
+          map.walls,
+          map.doorways,
+          killer.floor
+        )
+      ) {
+        chosenAngle = secondAngle;
         break;
       }
     }
@@ -1270,6 +1392,7 @@ export function updateKillers(ctx: KillerUpdateContext): void {
   }
   const maxSaboteurs = getMaxSabotagingKillers(difficulty);
   const sabCooldownAfter = getSabotageCooldownForDifficulty(difficulty);
+  const pathBudget = { remaining: 3 };
 
   for (const k of killers) {
     if (k.state === 'downed') {
@@ -1490,7 +1613,7 @@ export function updateKillers(ctx: KillerUpdateContext): void {
           }
           ctx.onCompanionHit?.(k, spottedComp, compDmg);
         } else {
-          steerSmart(k, spottedComp.x, spottedComp.y, effectiveChaseSpeed * 0.96, map, navGrid, dt);
+          steerSmart(k, spottedComp.x, spottedComp.y, effectiveChaseSpeed * 0.96, map, navGrid, dt, pathBudget);
           k.x += k.vx * dt;
           k.y += k.vy * dt;
           k.walkCycle += Math.hypot(k.vx, k.vy) * dt * 0.14;
@@ -1591,7 +1714,7 @@ export function updateKillers(ctx: KillerUpdateContext): void {
           k.stateTimer = 0;
           k.windupProgress = 0;
         } else {
-          steerSmart(k, dcx, dcy, effectivePatrolSpeed * 1.18, map, navGrid, dt);
+          steerSmart(k, dcx, dcy, effectivePatrolSpeed * 1.18, map, navGrid, dt, pathBudget);
         }
       }
     } else if (k.state === 'sabotage') {
@@ -1612,7 +1735,7 @@ export function updateKillers(ctx: KillerUpdateContext): void {
         activeSaboteurs = Math.max(0, activeSaboteurs - 1);
         ctx.onBreakerSabotage(breaker, k);
       } else {
-        steerSmart(k, breaker.x, breaker.y, effectivePatrolSpeed * 1.18, map, navGrid, dt);
+        steerSmart(k, breaker.x, breaker.y, effectivePatrolSpeed * 1.18, map, navGrid, dt, pathBudget);
       }
     } else if (k.state === 'chase' || k.state === 'flank') {
       const targetFloor: FloorLevel = seesPlayer ? player.floor : k.memory.lastSeenFloor;
@@ -1645,7 +1768,7 @@ export function updateKillers(ctx: KillerUpdateContext): void {
             k.floor = targetFloor;
             k.stairCooldown = 1.6;
           } else {
-            steerSmart(k, sx, sy, effectiveChaseSpeed, map, navGrid, dt);
+            steerSmart(k, sx, sy, effectiveChaseSpeed, map, navGrid, dt, pathBudget);
           }
         }
       } else {
@@ -1664,7 +1787,7 @@ export function updateKillers(ctx: KillerUpdateContext): void {
                 k.state = 'chase';
                 k.stateTimer = 0;
               } else {
-                steerSmart(k, entryNode.x, entryNode.y, effectiveChaseSpeed, map, navGrid, dt);
+                steerSmart(k, entryNode.x, entryNode.y, effectiveChaseSpeed, map, navGrid, dt, pathBudget);
               }
             } else {
               k.state = 'search';
@@ -1700,7 +1823,7 @@ export function updateKillers(ctx: KillerUpdateContext): void {
               k.windupProgress = 0;
             } else {
               const orbitAngle = Math.atan2(player.y - k.y, player.x - k.x) + Math.PI * 0.45;
-              steerSmart(k, k.x + Math.cos(orbitAngle) * 80, k.y + Math.sin(orbitAngle) * 80, effectivePatrolSpeed, map, navGrid, dt);
+              steerSmart(k, k.x + Math.cos(orbitAngle) * 80, k.y + Math.sin(orbitAngle) * 80, effectivePatrolSpeed, map, navGrid, dt, pathBudget);
             }
           } else {
             // Cultists keep slight casting distance if spell is almost ready
@@ -1710,7 +1833,7 @@ export function updateKillers(ctx: KillerUpdateContext): void {
                 : k.archetype === 'vigia' && seesPlayer && distToPlayer < 380
                   ? effectiveChaseSpeed * 1.12
                   : effectiveChaseSpeed;
-            steerSmart(k, target.x, target.y, spd, map, navGrid, dt);
+            steerSmart(k, target.x, target.y, spd, map, navGrid, dt, pathBudget);
 
             if (!seesPlayer && dist(k.x, k.y, target.x, target.y) < 40) {
               k.state = 'search';
@@ -1737,7 +1860,7 @@ export function updateKillers(ctx: KillerUpdateContext): void {
             k.floor = targetFloor;
             k.stairCooldown = 1.6;
           } else {
-            steerSmart(k, sx, sy, effectivePatrolSpeed * 1.3, map, navGrid, dt);
+            steerSmart(k, sx, sy, effectivePatrolSpeed * 1.3, map, navGrid, dt, pathBudget);
           }
         }
       } else {
@@ -1750,7 +1873,7 @@ export function updateKillers(ctx: KillerUpdateContext): void {
           k.state = 'search';
           k.stateTimer = 0;
         } else {
-          steerSmart(k, target.x, target.y, effectivePatrolSpeed * 1.3, map, navGrid, dt);
+          steerSmart(k, target.x, target.y, effectivePatrolSpeed * 1.3, map, navGrid, dt, pathBudget);
         }
       }
     } else if (k.state === 'search') {
@@ -1785,7 +1908,7 @@ export function updateKillers(ctx: KillerUpdateContext): void {
             k.floor = 0;
             k.stairCooldown = 1.6;
           } else {
-            steerSmart(k, sx, sy, effectivePatrolSpeed, map, navGrid, dt);
+            steerSmart(k, sx, sy, effectivePatrolSpeed, map, navGrid, dt, pathBudget);
           }
         }
       } else {
@@ -1807,10 +1930,10 @@ export function updateKillers(ctx: KillerUpdateContext): void {
         if (k.sabotageCooldown <= 0 && canSabotage && activeSaboteurs < maxSaboteurs) {
           const sabRange =
             difficulty === 'pesadilla'
-              ? 520
+              ? 620
               : difficulty === 'dificil'
-                ? 400
-                : 290;
+                ? 480
+                : 160;
           const nearPoweredBreaker = map.breakers.find((b) => b.powered && dist(k.x, k.y, b.x, b.y) < sabRange);
           if (nearPoweredBreaker) {
             k.targetBreakerId = nearPoweredBreaker.id;
@@ -1822,7 +1945,7 @@ export function updateKillers(ctx: KillerUpdateContext): void {
         }
 
         if (k.state === 'patrol') {
-          steerSmart(k, wp.x, wp.y, effectivePatrolSpeed, map, navGrid, dt);
+          steerSmart(k, wp.x, wp.y, effectivePatrolSpeed, map, navGrid, dt, pathBudget);
         }
       }
     }
@@ -1844,11 +1967,23 @@ export function updateKillers(ctx: KillerUpdateContext): void {
 
     resolveEntityAgainstWorld(k, map.walls, map.doorways, map.width, map.height, 0.04);
 
-    if (dist(k.x, k.y, k.lastPos.x, k.lastPos.y) < 6 * dt && (k.state === 'patrol' || k.state === 'investigate')) {
+    if (
+      dist(k.x, k.y, k.lastPos.x, k.lastPos.y) < 8 * dt &&
+      (k.state === 'patrol' ||
+        k.state === 'investigate' ||
+        k.state === 'chase' ||
+        k.state === 'flank' ||
+        k.state === 'sabotage')
+    ) {
       k.stuckTimer += dt;
-      if (k.stuckTimer > 1.6) {
+      if (k.stuckTimer > 0.65 && k.pathWaypoints.length > 0) {
+        k.pathWaypoints.length = 0;
+        k.pathRecalcTimer = 0;
+      }
+      if (k.stuckTimer > 1.5 && (k.state === 'patrol' || k.state === 'investigate')) {
         k.patrolIndex = (k.patrolIndex + 1) % k.patrolPoints.length;
         k.pathWaypoints.length = 0;
+        k.pathRecalcTimer = 0;
         k.state = 'patrol';
         k.stuckTimer = 0;
       }

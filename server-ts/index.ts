@@ -84,7 +84,7 @@ const server = Bun.serve<WsData>({
     return new Response('Noche de Purga Bun Authoritative WS Server', { status: 200 });
   },
   websocket: {
-    idleTimeout: 25,
+    idleTimeout: 120,
     sendPings: true,
     open(ws) {
       const id = ws.data.clientId;
@@ -103,6 +103,7 @@ const server = Bun.serve<WsData>({
         lastActFacing: 0,
         inactivityWarned: false,
         dead: false,
+        escaped: false,
         paused: false,
         swingTimer: 0,
         swingDuration: 0.22,
@@ -144,7 +145,7 @@ const server = Bun.serve<WsData>({
           );
           break;
         case 'leave_room':
-          client.room?.leave(client);
+          client.room?.leave(client, 'left', true);
           break;
         case 'update_settings':
           client.room?.updateSettings(
@@ -170,7 +171,7 @@ const server = Bun.serve<WsData>({
     close(ws) {
       const client = clients.get(ws.data.clientId);
       if (!client) return;
-      client.room?.leave(client);
+      client.room?.leave(client, 'left', false);
       clients.delete(client.id);
     },
   },

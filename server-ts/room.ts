@@ -8,6 +8,7 @@ import {
   createSpawnerState,
   scheduleKillerRespawn,
   stepKillerSpawner,
+  triggerFinalMissionGlobalAlert,
   unblockNavGridAt,
   updateKillers,
 } from '../src/game/ai';
@@ -111,6 +112,7 @@ export interface ServerClient {
   lastActFacing: number;
   inactivityWarned: boolean;
   dead: boolean;
+  escaped: boolean;
   paused: boolean;
   swingTimer: number;
   swingDuration: number;
@@ -261,6 +263,7 @@ export class AuthoritativeRoom {
 
   private onEmpty: (code: string) => void;
   private tickTimer: ReturnType<typeof setInterval> | null = null;
+  private emptyCleanupTimer: ReturnType<typeof setTimeout> | null = null;
   private map: WorldMap | null = null;
   private navGrid: NavGrid | null = null;
   private killers: Killer[] = [];
@@ -271,15 +274,24 @@ export class AuthoritativeRoom {
   private noiseRipples: NoiseRipple[] = [];
   private survivedSeconds = 0;
   private factoryPowerOn = true;
+  private nightmareFactoryPowerTimer = 0;
+  private hasSignalActivated = false;
+  private installedPartIds: string[] = [];
   private enemyBlindTimer = 0;
   private destelloFlareTimer = 0;
   private destelloOrigin = { x: 0, y: 0 };
   private mapLightTimer = 0;
   private snapshotTickCount = 0;
+  // Delta snapshots: per-client set of killer ids whose static data was already sent
+  private knownKillers = new Map<string, Set<string>>();
+  private lastSupplyJson = '';
+  private lastChaosJson = '';
+  private lastHadSpells = false;
   private lastBarricadedDoorIds = new Set<string>();
   private pickupsDirty = true;
   private puzzlesDirty = true;
   private breakersDirty = true;
+  private missionsDirty = true;
   private rng: () => number = createRng(1337);
   private matchTwist: MatchTwist | null = null;
   private chaosDirector: ChaosDirectorState | null = null;
@@ -302,6 +314,10 @@ export class AuthoritativeRoom {
       this.send(client, 'error', { code: 'room_full', message: 'La sala está llena (máx. 4 jugadores)' });
       return;
     }
+    if (this.emptyCleanupTimer !== null) {
+      clearTimeout(this.emptyCleanupTimer);
+      this.emptyCleanupTimer = null;
+    }
     if (this.order.some((c) => c.id === client.id)) return;
 
     client.name = sanitizeName(name);
@@ -315,7 +331,7 @@ export class AuthoritativeRoom {
     this.broadcastRoomState();
   }
 
-  public leave(client: ServerClient, reason: 'left' | 'inactivity' = 'left'): void {
+  public leave(client: ServerClient, reason: 'left' | 'inactivity' = 'left', explicit = true): void {
     const idx = this.order.findIndex((c) => c.id === client.id);
     if (idx === -1) return;
 
@@ -326,6 +342,23 @@ export class AuthoritativeRoom {
     client.sync = null;
 
     if (this.order.length === 0) {
+      // If a mobile host's socket drops while switching apps in the lobby, keep the room alive for 120s
+      if (!this.started && !explicit) {
+        this.hostId = '';
+        if (this.emptyCleanupTimer !== null) clearTimeout(this.emptyCleanupTimer);
+        this.emptyCleanupTimer = setTimeout(() => {
+          this.emptyCleanupTimer = null;
+          if (this.order.length === 0) {
+            this.stopLoop();
+            this.onEmpty(this.code);
+          }
+        }, 120_000);
+        return;
+      }
+      if (this.emptyCleanupTimer !== null) {
+        clearTimeout(this.emptyCleanupTimer);
+        this.emptyCleanupTimer = null;
+      }
       this.stopLoop();
       this.onEmpty(this.code);
       return;
@@ -387,16 +420,24 @@ export class AuthoritativeRoom {
     this.started = true;
     this.seed = Math.floor(Math.random() * 899999 + 100000);
     this.survivedSeconds = 0;
-    this.factoryPowerOn = true;
+    this.factoryPowerOn = this.difficulty !== 'pesadilla';
+    this.nightmareFactoryPowerTimer = 0;
+    this.hasSignalActivated = false;
+    this.installedPartIds = [];
     this.enemyBlindTimer = 0;
     this.destelloFlareTimer = 0;
     this.destelloOrigin = { x: 0, y: 0 };
     this.mapLightTimer = 0;
     this.snapshotTickCount = 0;
     this.lastBarricadedDoorIds.clear();
+    this.knownKillers.clear();
+    this.lastSupplyJson = '';
+    this.lastChaosJson = '';
+    this.lastHadSpells = false;
     this.pickupsDirty = true;
     this.puzzlesDirty = true;
     this.breakersDirty = true;
+    this.missionsDirty = true;
     this.rng = createRng(this.seed ^ 0x51a7c3);
     this.matchTwist = rollMatchTwist(this.rng);
     this.chaosDirector = createChaosDirectorState(this.rng);
@@ -407,8 +448,14 @@ export class AuthoritativeRoom {
     this.noiseRipples = [];
 
     const map = generateMap(this.mapId, this.seed);
+    if (this.difficulty === 'pesadilla') {
+      for (const b of map.breakers) {
+        b.powered = false;
+        b.outageTimer = 99999;
+      }
+    }
     this.map = map;
-    this.navGrid = buildNavGrid(map, 120);
+    this.navGrid = buildNavGrid(map, 80);
     this.killers = createInitialKillers(map, this.difficulty);
     this.spawner = createSpawnerState(this.mapId);
     this.superBoss = createSuperBossState(this.mapId);
@@ -433,6 +480,7 @@ export class AuthoritativeRoom {
       c.lastActFacing = p.facing;
       c.inactivityWarned = false;
       c.dead = false;
+      c.escaped = false;
       c.paused = false;
       c.swingTimer = 0;
       c.swingDuration = 0.22;
@@ -536,7 +584,11 @@ export class AuthoritativeRoom {
       p.equippedWeapon = state.weapon;
       p.noiseLevel = state.sprinting ? 0.85 : 0.25;
       p.visibility = state.hiding ? 0.04 : state.flashlightOn ? 0.9 : 0.45;
-      if (!isAlive) p.hp = 0;
+      if (sender.dead) {
+        p.hp = 0;
+      } else if (isAlive && p.hp <= 0) {
+        p.hp = Math.max(1, Math.min(p.maxHp, state.hp || p.maxHp));
+      }
     }
 
     const relayMsg = JSON.stringify({
@@ -580,9 +632,29 @@ export class AuthoritativeRoom {
       const br = this.map.breakers.find((b) => b.id === ev.targetId);
       if (br) {
         br.powered = Boolean(ev.amount);
-        br.outageTimer = br.powered ? 0 : 65;
+        br.outageTimer = br.powered
+          ? this.difficulty === 'pesadilla'
+            ? 14
+            : 0
+          : this.difficulty === 'pesadilla'
+            ? 99999
+            : 65;
         br.sabotagedByKiller = false;
         this.breakersDirty = true;
+        if (br.powered && this.difficulty === 'pesadilla') {
+          triggerFinalMissionGlobalAlert(this.killers, { x: br.x, y: br.y }, 0);
+          if (this.noiseRipples.length > 28) this.noiseRipples.shift();
+          this.noiseRipples.push({
+            floor: 0,
+            x: br.x,
+            y: br.y,
+            radius: 12,
+            maxRadius: 2600,
+            alpha: 0.95,
+            source: 'escape_alarm',
+            intensity: 1.5,
+          });
+        }
       }
     } else if (ev.kind === 'killer_hit' && ev.targetId) {
       const idx = this.killers.findIndex((k) => k.id === ev.targetId);
@@ -606,6 +678,59 @@ export class AuthoritativeRoom {
         pz.solved = true;
         this.puzzlesDirty = true;
       }
+    } else if (ev.kind === 'resource_stash_taken' && ev.targetId) {
+      const st = this.map.stations.find((s) => s.id === ev.targetId);
+      if (!st || st.collected) return;
+      st.collected = true;
+      this.missionsDirty = true;
+    } else if (ev.kind === 'evac_signal_activated') {
+      if (this.hasSignalActivated) return;
+      this.hasSignalActivated = true;
+      this.missionsDirty = true;
+    } else if (ev.kind === 'power_plant_restarted') {
+      this.factoryPowerOn = Boolean(ev.amount);
+      for (const b of this.map.breakers) {
+        b.powered = this.factoryPowerOn;
+        b.outageTimer = this.factoryPowerOn ? 0 : 99999;
+        b.sabotagedByKiller = false;
+      }
+      if (this.factoryPowerOn && this.difficulty === 'pesadilla') {
+        this.nightmareFactoryPowerTimer = 14;
+        const px = sender.player?.x ?? this.map.playerSpawn.x;
+        const py = sender.player?.y ?? this.map.playerSpawn.y;
+        triggerFinalMissionGlobalAlert(this.killers, { x: px, y: py }, 0);
+        if (this.noiseRipples.length > 28) this.noiseRipples.shift();
+        this.noiseRipples.push({
+          floor: 0,
+          x: px,
+          y: py,
+          radius: 12,
+          maxRadius: 2600,
+          alpha: 0.95,
+          source: 'escape_alarm',
+          intensity: 1.5,
+        });
+      }
+      this.breakersDirty = true;
+      this.missionsDirty = true;
+    } else if (ev.kind === 'escape_part_installed') {
+      for (const pk of this.map.pickups) {
+        if (pk.kind === 'escape_part' && pk.collected) {
+          const pid = pk.partId ?? pk.id;
+          if (!this.installedPartIds.includes(pid)) {
+            this.installedPartIds.push(pid);
+          }
+        }
+      }
+      this.missionsDirty = true;
+    } else if (ev.kind === 'locker_searched' && ev.targetId) {
+      const lk = this.map.lockers.find((l) => l.id === ev.targetId);
+      if (!lk || lk.searched) return;
+      lk.searched = true;
+      this.missionsDirty = true;
+    } else if (ev.kind === 'team_escaped') {
+      sender.escaped = true;
+      if (sender.sync) sender.sync.alive = false;
     } else if (ev.kind === 'destello_used') {
       this.enemyBlindTimer = 10;
       this.destelloFlareTimer = 1.65;
@@ -748,7 +873,13 @@ export class AuthoritativeRoom {
       ev.kind === 'destello_used' ||
       ev.kind === 'item_used' ||
       ev.kind === 'weapon_fire' ||
-      ev.kind === 'puzzle_solved'
+      ev.kind === 'puzzle_solved' ||
+      ev.kind === 'resource_stash_taken' ||
+      ev.kind === 'evac_signal_activated' ||
+      ev.kind === 'power_plant_restarted' ||
+      ev.kind === 'escape_part_installed' ||
+      ev.kind === 'locker_searched' ||
+      ev.kind === 'team_escaped'
     ) {
       this.broadcastSnapshot();
     }
@@ -767,7 +898,9 @@ export class AuthoritativeRoom {
   }
 
   private getAliveClients(): ServerClient[] {
-    return this.order.filter((c) => !c.dead && c.player && c.sync?.alive && c.player.hp > 0);
+    return this.order.filter(
+      (c) => !c.dead && !c.escaped && c.player && c.player.hp > 0 && (c.sync ? c.sync.alive : true)
+    );
   }
 
   private findClosestClient(x: number, y: number, alive: ServerClient[]): ServerClient | null {
@@ -880,13 +1013,37 @@ export class AuthoritativeRoom {
 
     for (const b of this.map.breakers) {
       if (b.cooldown > 0) b.cooldown = Math.max(0, b.cooldown - dt);
-      if (!b.powered && this.mapId !== 'factoria') {
-        b.outageTimer -= dt;
-        if (b.outageTimer <= 0) {
-          b.powered = true;
-          b.sabotagedByKiller = false;
-          this.breakersDirty = true;
+      if (this.mapId !== 'factoria') {
+        if (this.difficulty === 'pesadilla') {
+          if (b.powered) {
+            b.outageTimer -= dt;
+            if (b.outageTimer <= 0) {
+              b.powered = false;
+              b.outageTimer = 99999;
+              this.breakersDirty = true;
+            }
+          }
+        } else if (!b.powered) {
+          b.outageTimer -= dt;
+          if (b.outageTimer <= 0) {
+            b.powered = true;
+            b.sabotagedByKiller = false;
+            this.breakersDirty = true;
+          }
         }
+      }
+    }
+
+    if (this.mapId === 'factoria' && this.difficulty === 'pesadilla' && this.factoryPowerOn) {
+      this.nightmareFactoryPowerTimer -= dt;
+      if (this.nightmareFactoryPowerTimer <= 0) {
+        this.factoryPowerOn = false;
+        for (const b of this.map.breakers) {
+          b.powered = false;
+          b.outageTimer = 99999;
+        }
+        this.breakersDirty = true;
+        this.missionsDirty = true;
       }
     }
 
@@ -1013,6 +1170,7 @@ export class AuthoritativeRoom {
             this.breakersDirty = true;
             if (this.mapId === 'factoria') {
               this.factoryPowerOn = false;
+              this.missionsDirty = true;
               for (const b of this.map!.breakers) {
                 b.powered = false;
                 b.outageTimer = 9999;
@@ -1280,16 +1438,15 @@ export class AuthoritativeRoom {
     }
 
     this.snapshotTickCount++;
-    if (this.snapshotTickCount % 2 === 0) {
-      this.broadcastSnapshot();
-    }
+    // 20 Hz snapshots (payloads are delta-compressed, so this is cheaper than the old 10 Hz full dumps)
+    this.broadcastSnapshot();
   }
 
   private broadcastSnapshot(): void {
     if (!this.map || !this.superBoss) return;
-    const snapIndex = Math.floor(this.snapshotTickCount / 2);
-    const sendAllDoors = snapIndex % 20 === 0;
-    const fullMetaSync = snapIndex % 40 === 0;
+    const snapIndex = this.snapshotTickCount;
+    const sendAllDoors = snapIndex % 40 === 0;
+    const fullMetaSync = snapIndex % 80 === 0;
     const nextBarricaded = new Set<string>();
     const doorways: WorldSnapshotPayload['doorways'] = [];
     for (const d of this.map.doorways) {
@@ -1379,23 +1536,81 @@ export class AuthoritativeRoom {
       this.puzzlesDirty || fullMetaSync
         ? this.map.puzzles.filter((pz) => pz.solved).map((pz) => pz.id)
         : undefined;
+    const collectedStationIds =
+      this.missionsDirty || fullMetaSync
+        ? this.map.stations.filter((st) => st.collected).map((st) => st.id)
+        : undefined;
+    const searchedLockerIds =
+      this.missionsDirty || fullMetaSync
+        ? this.map.lockers.filter((lk) => lk.searched).map((lk) => lk.id)
+        : undefined;
+    const installedPartIds =
+      this.missionsDirty || fullMetaSync ? [...this.installedPartIds] : undefined;
+    const hasSignalActivated =
+      this.missionsDirty || fullMetaSync ? this.hasSignalActivated : undefined;
+    const factoryPowerOn =
+      this.missionsDirty || fullMetaSync ? this.factoryPowerOn : undefined;
 
     this.breakersDirty = false;
     this.pickupsDirty = false;
     this.puzzlesDirty = false;
+    this.missionsDirty = false;
+
+    const hasSpells = spells.length > 0;
+    const spellsField = hasSpells || this.lastHadSpells ? spells : undefined;
+    this.lastHadSpells = hasSpells;
+
+    const supplyDrops = this.supplyDrops.filter((d) => !d.collected);
+    const supplyJson = JSON.stringify(supplyDrops);
+    const supplyField = fullMetaSync || supplyJson !== this.lastSupplyJson ? supplyDrops : undefined;
+    this.lastSupplyJson = supplyJson;
+
+    const chaosEv = this.chaosDirector?.activeEvent ? { ...this.chaosDirector.activeEvent } : null;
+    const chaosJson = JSON.stringify(chaosEv);
+    const chaosField = fullMetaSync || chaosJson !== this.lastChaosJson ? chaosEv : undefined;
+    this.lastChaosJson = chaosJson;
+
+    const fxActive =
+      fx.enemyBlindTimer > 0 || fx.destelloFlareTimer > 0 || fx.mapLightTimer > 0;
 
     const firstAlive = this.getAliveClients()[0]?.player ?? null;
     const AOI_RADIUS_SQ = 2400 * 2400;
 
     for (const c of this.order) {
       const focus = !c.dead && c.player ? c.player : firstAlive;
-      const killers = focus
+      const focusKillers = focus
         ? allKillers.filter((k) => {
             const dx = k.x - focus.x;
             const dy = k.y - focus.y;
             return dx * dx + dy * dy <= AOI_RADIUS_SQ;
           })
         : allKillers;
+      let known = this.knownKillers.get(c.id);
+      if (!known) {
+        known = new Set<string>();
+        this.knownKillers.set(c.id, known);
+      }
+      const nextKnown = new Set<string>();
+      const killers = focusKillers.map((k) => {
+        nextKnown.add(k.id);
+        if (!fullMetaSync && known!.has(k.id)) {
+          // Slim delta: only fast-changing fields
+          return {
+            id: k.id,
+            x: k.x,
+            y: k.y,
+            vx: k.vx,
+            vy: k.vy,
+            facing: k.facing,
+            floor: k.floor,
+            hp: k.hp,
+            state: k.state,
+            inVent: k.inVent,
+          };
+        }
+        return k;
+      });
+      this.knownKillers.set(c.id, nextKnown);
       const projectiles = focus
         ? allProjectiles.filter((b) => {
             const dx = b.x - focus.x;
@@ -1409,16 +1624,21 @@ export class AuthoritativeRoom {
         totalKillersCount: allKillers.length,
         killers,
         superBoss,
-        spells,
+        ...(spellsField ? { spells: spellsField } : {}),
         projectiles,
-        fx,
-        matchTwistId: this.matchTwist?.id,
-        activeChaosEvent: this.chaosDirector?.activeEvent ? { ...this.chaosDirector.activeEvent } : null,
-        supplyDrops: this.supplyDrops.filter((d) => !d.collected),
+        ...(fxActive || fullMetaSync ? { fx } : {}),
+        ...(fullMetaSync ? { matchTwistId: this.matchTwist?.id } : {}),
+        ...(chaosField !== undefined ? { activeChaosEvent: chaosField } : {}),
+        ...(supplyField ? { supplyDrops: supplyField } : {}),
         doorways,
         ...(breakers ? { breakers } : {}),
         ...(collectedPickupIds ? { collectedPickupIds } : {}),
         ...(solvedPuzzleIds ? { solvedPuzzleIds } : {}),
+        ...(collectedStationIds ? { collectedStationIds } : {}),
+        ...(searchedLockerIds ? { searchedLockerIds } : {}),
+        ...(installedPartIds ? { installedPartIds } : {}),
+        ...(hasSignalActivated !== undefined ? { hasSignalActivated } : {}),
+        ...(factoryPowerOn !== undefined ? { factoryPowerOn } : {}),
       };
 
       this.sendRaw(

@@ -1,8 +1,6 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { X } from 'lucide-react';
-import factoriaMapImg from '../assets/images/map_factoria_tactical_1796677996915.jpg';
-import selvaMapImg from '../assets/images/map_selva_tactical_1796677997655.jpg';
-import vecindarioMapImg from '../assets/images/map_vecindario_tactical_1796677997587.jpg';
+import { getTacticalMapUrl } from '../game/tacticalMapAssets';
 import { LandmarkCategory, MinimapSnapshot, MissionStatus, SectorId } from '../game/types';
 import { BindingBadge } from './Keycap';
 
@@ -94,7 +92,7 @@ function sectorOfPos(x: number, y: number, W: number, H: number): SectorId {
   return 'SE';
 }
 
-export const InteractiveMinimap: React.FC<InteractiveMinimapProps> = ({
+export const InteractiveMinimap: React.FC<InteractiveMinimapProps> = React.memo(({
   minimap,
   missions,
   expanded,
@@ -105,16 +103,13 @@ export const InteractiveMinimap: React.FC<InteractiveMinimapProps> = ({
   mapToggleBinding = 'KeyM',
 }) => {
   const [selectedSector, setSelectedSector] = useState<SectorId | null>(null);
+  const compactCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const isSelva = minimap.mapId === 'selva';
   const isFactoria = minimap.mapId === 'factoria';
   const W = minimap.width || 10000;
   const H = minimap.height || 7500;
 
-  const mapBackdrop = isFactoria
-    ? factoriaMapImg
-    : isSelva
-      ? selvaMapImg
-      : vecindarioMapImg;
+  const mapBackdrop = getTacticalMapUrl(minimap.mapId);
 
   const activeSector: SectorId = selectedSector ?? minimap.playerSector;
   const activeMission = useMemo(
@@ -287,6 +282,300 @@ export const InteractiveMinimap: React.FC<InteractiveMinimapProps> = ({
       : 'Auto de Escape';
 
   const bossLegendLabel = isFactoria ? 'Camioneta' : isSelva ? 'Chamán' : 'Gigante';
+
+  // Ultra-fast 2D canvas renderer for the always-visible compact corner radar (replaces 300+ SVG DOM nodes!)
+  useEffect(() => {
+    if (expanded) return;
+    const canvas = compactCanvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d', { alpha: false });
+    if (!ctx) return;
+
+    const cw = canvas.width;
+    const ch = canvas.height;
+    const px = minimap.playerX;
+    const py = minimap.playerY;
+    const vw = 3600;
+    const vh = 2700;
+    const vx = Math.max(0, Math.min(W - vw, px - vw * 0.5));
+    const vy = Math.max(0, Math.min(H - vh, py - vh * 0.5));
+
+    ctx.fillStyle = '#06090e';
+    ctx.fillRect(0, 0, cw, ch);
+
+    // 1. Blit pre-baked static tactical minimap base (1 drawImage call!)
+    const staticBase = minimap.staticCanvas;
+    if (staticBase && staticBase.width > 0 && staticBase.height > 0) {
+      const sx = (vx / W) * staticBase.width;
+      const sy = (vy / H) * staticBase.height;
+      const sw = (vw / W) * staticBase.width;
+      const sh = (vh / H) * staticBase.height;
+      ctx.drawImage(staticBase, sx, sy, sw, sh, 0, 0, cw, ch);
+    }
+
+    const toX = (wx: number) => ((wx - vx) / vw) * cw;
+    const toY = (wy: number) => ((wy - vy) / vh) * ch;
+
+    // 2. Blackout sector tint
+    for (const sid of SECTOR_ORDER) {
+      if (minimap.sectorPower[sid]) continue;
+      const meta = getSectorRect(sid, W, H);
+      ctx.fillStyle = 'rgba(127, 29, 29, 0.28)';
+      ctx.fillRect(toX(meta.rx), toY(meta.ry), (meta.rw / vw) * cw, (meta.rh / vh) * ch);
+    }
+
+    // 3. Stealable cars (Factoría)
+    for (const c of minimap.cars) {
+      const cx = toX(c.x);
+      const cy = toY(c.y);
+      if (cx < -10 || cx > cw + 10 || cy < -10 || cy > ch + 10) continue;
+      ctx.fillStyle = c.broken ? '#27272a' : c.hasKey ? '#22c55e' : '#eab308';
+      ctx.fillRect(cx - 5, cy - 3, 10, 6);
+    }
+
+    // 4. Stations
+    for (const st of minimap.stations) {
+      const cx = toX(st.x);
+      const cy = toY(st.y);
+      if (cx < -10 || cx > cw + 10 || cy < -10 || cy > ch + 10) continue;
+      const col = st.kind === 'power_plant' ? (st.done ? '#38bdf8' : '#dc2626') : st.done ? '#4ade80' : '#ffffff';
+      ctx.fillStyle = col;
+      ctx.fillRect(cx - 3.5, cy - 3.5, 7, 7);
+    }
+
+    // 5. Uncollected escape parts (white diamonds)
+    for (const ep of minimap.escapeParts) {
+      if (ep.collected) continue;
+      const cx = toX(ep.x);
+      const cy = toY(ep.y);
+      if (cx < -12 || cx > cw + 12 || cy < -12 || cy > ch + 12) continue;
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = '#04060a';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - 5.5);
+      ctx.lineTo(cx + 5.5, cy);
+      ctx.lineTo(cx, cy + 5.5);
+      ctx.lineTo(cx - 5.5, cy);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // 6. CCTV Cameras
+    for (const cam of minimap.cameras) {
+      const cx = toX(cam.x);
+      const cy = toY(cam.y);
+      if (cx < -8 || cx > cw + 8 || cy < -8 || cy > ch + 8) continue;
+      ctx.fillStyle = cam.powered ? '#38bdf8' : '#dc2626';
+      ctx.beginPath();
+      ctx.arc(cx, cy, 2.4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 7. Breakers
+    for (const b of minimap.breakers) {
+      const cx = toX(b.x);
+      const cy = toY(b.y);
+      if (cx < -10 || cx > cw + 10 || cy < -10 || cy > ch + 10) continue;
+      ctx.fillStyle = b.powered ? '#fbbf24' : '#ef4444';
+      ctx.beginPath();
+      ctx.arc(cx, cy, 3.6, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 8. Puzzles
+    for (const pz of minimap.puzzles) {
+      const cx = toX(pz.x);
+      const cy = toY(pz.y);
+      if (cx < -10 || cx > cw + 10 || cy < -10 || cy > ch + 10) continue;
+      ctx.fillStyle = pz.solved ? '#4ade80' : '#c084fc';
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - 4.5);
+      ctx.lineTo(cx + 4.5, cy);
+      ctx.lineTo(cx, cy + 4.5);
+      ctx.lineTo(cx - 4.5, cy);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // 9. Escape routes & secret escape
+    for (const er of minimap.escapeRoutes) {
+      const cx = toX(er.x);
+      const cy = toY(er.y);
+      if (cx < -16 || cx > cw + 16 || cy < -16 || cy > ch + 16) continue;
+      ctx.fillStyle = er.ready ? 'rgba(34, 197, 94, 0.38)' : 'rgba(220, 38, 38, 0.28)';
+      ctx.strokeStyle = er.ready ? '#4ade80' : '#ffffff';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 7.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+    if (minimap.secretEscape) {
+      const cx = toX(minimap.secretEscape.x);
+      const cy = toY(minimap.secretEscape.y);
+      ctx.fillStyle = '#facc15';
+      ctx.beginPath();
+      ctx.arc(cx, cy, 6, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 10. Supply drops
+    for (const drop of minimap.supplyDrops) {
+      const cx = toX(drop.x);
+      const cy = toY(drop.y);
+      ctx.fillStyle = '#f59e0b';
+      ctx.fillRect(cx - 4, cy - 4, 8, 8);
+    }
+
+    // 11. Dashed route line to active objective + off-screen edge arrow
+    if (activeMission) {
+      const mx = toX(activeMission.x);
+      const my = toY(activeMission.y);
+      const ptx = toX(px);
+      const pty = toY(py);
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.8)';
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      ctx.moveTo(ptx, pty);
+      ctx.lineTo(mx, my);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      const inside = mx >= 10 && mx <= cw - 10 && my >= 10 && my <= ch - 10;
+      if (inside) {
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(mx, my, 9, 0, Math.PI * 2);
+        ctx.stroke();
+      } else {
+        const ang = Math.atan2(my - ch * 0.5, mx - cw * 0.5);
+        const padX = cw * 0.43;
+        const padY = ch * 0.41;
+        const tx = Math.abs(Math.cos(ang)) > 0.001 ? padX / Math.abs(Math.cos(ang)) : 99999;
+        const ty = Math.abs(Math.sin(ang)) > 0.001 ? padY / Math.abs(Math.sin(ang)) : 99999;
+        const t = Math.min(tx, ty);
+        const ax = cw * 0.5 + Math.cos(ang) * t;
+        const ay = ch * 0.5 + Math.sin(ang) * t;
+        ctx.save();
+        ctx.translate(ax, ay);
+        ctx.rotate(ang);
+        ctx.fillStyle = '#facc15';
+        ctx.strokeStyle = '#04060a';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(7, 0);
+        ctx.lineTo(-4, -4);
+        ctx.lineTo(-2, 0);
+        ctx.lineTo(-4, 4);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    // 12. Companions, revealed killers & super-boss
+    for (const c of minimap.companions) {
+      if (!c.alive) continue;
+      ctx.fillStyle = c.betrayed ? '#dc2626' : '#34d399';
+      ctx.beginPath();
+      ctx.arc(toX(c.x), toY(c.y), 3.6, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    for (const k of minimap.revealedKillers) {
+      ctx.fillStyle = k.chasing ? '#ff3b30' : '#ef4444';
+      ctx.beginPath();
+      ctx.arc(toX(k.x), toY(k.y), 3.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    if (minimap.superBoss) {
+      const bx = toX(minimap.superBoss.x);
+      const by = toY(minimap.superBoss.y);
+      ctx.fillStyle = '#dc2626';
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(bx, by - 7);
+      ctx.lineTo(bx + 7, by);
+      ctx.lineTo(bx, by + 7);
+      ctx.lineTo(bx - 7, by);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // 13. Player "TÚ" beacon + directional cone
+    const ptx = toX(px);
+    const pty = toY(py);
+    ctx.save();
+    ctx.translate(ptx, pty);
+    ctx.save();
+    ctx.rotate(minimap.playerFacing);
+    ctx.fillStyle = 'rgba(56, 189, 248, 0.25)';
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.arc(0, 0, 22, -0.42, 0.42);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+
+    ctx.fillStyle = 'rgba(56, 189, 248, 0.25)';
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.arc(0, 0, 9.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.save();
+    ctx.rotate(minimap.playerFacing);
+    ctx.fillStyle = '#ffffff';
+    ctx.strokeStyle = '#04060a';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(7, 0);
+    ctx.lineTo(-4.5, -4);
+    ctx.lineTo(-2.2, 0);
+    ctx.lineTo(-4.5, 4);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+
+    ctx.font = '800 10px "Barlow Condensed", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.strokeStyle = '#04060a';
+    ctx.lineWidth = 3;
+    ctx.strokeText('TÚ', 0, -12);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText('TÚ', 0, -12);
+    ctx.restore();
+
+    // 14. North compass badge
+    ctx.fillStyle = 'rgba(4,6,10,0.72)';
+    ctx.strokeStyle = 'rgba(255,255,255,0.45)';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.arc(cw - 14, 15, 9, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '700 9px "Cinzel", Georgia, serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('N', cw - 14, 18);
+
+    if (minimap.radarJammed) {
+      ctx.fillStyle = 'rgba(220, 38, 38, 0.18)';
+      ctx.fillRect(0, 0, cw, ch);
+      ctx.font = '700 10px "JetBrains Mono", monospace';
+      ctx.fillStyle = '#fca5a5';
+      ctx.fillText('INTERFERENCIA DE RADAR', cw * 0.5, 22);
+    }
+  }, [expanded, minimap, activeMission, W, H]);
 
   const renderMapSvg = (isLarge: boolean) => {
     const px = minimap.playerX;
@@ -1091,7 +1380,12 @@ export const InteractiveMinimap: React.FC<InteractiveMinimapProps> = ({
             </span>
           </div>
           <div className="w-full aspect-[4/3] relative border border-white/35 group-hover:border-white/75 transition-colors shadow-[0_10px_28px_rgba(0,0,0,0.9)] overflow-hidden bg-[#06090e]">
-            {renderMapSvg(false)}
+            <canvas
+              ref={compactCanvasRef}
+              width={320}
+              height={240}
+              className="w-full h-full block"
+            />
           </div>
           {activeMission && (
             <div className="flex items-center justify-between text-[11px] font-hud tracking-[0.06em] text-white/95 hud-text-shadow">
@@ -1302,4 +1596,4 @@ export const InteractiveMinimap: React.FC<InteractiveMinimapProps> = ({
       )}
     </>
   );
-};
+});

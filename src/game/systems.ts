@@ -335,10 +335,14 @@ export function movePlayerInVent(
       const nextRawX = curProj.x + ux * sign * step;
       const nextRawY = curProj.y + uy * sign * step;
       const nextProj = projectPointOnSegment(nextRawX, nextRawY, a.x, a.y, b.x, b.y);
-      const moved = Math.hypot(nextProj.x - player.x, nextProj.y - player.y);
-      if (moved < 0.5) continue;
+      const movedAlongSeg = Math.hypot(nextProj.x - curProj.x, nextProj.y - curProj.y);
+      if (movedAlongSeg < 0.35) continue;
 
-      const score = Math.abs(dot) * 100 + Math.min(moved, step) - Math.sqrt(curProj.distSq) * 0.4;
+      const forwardProgress = (nextProj.x - player.x) * nx + (nextProj.y - player.y) * ny;
+      if (forwardProgress < 0.35) continue;
+
+      const score =
+        Math.abs(dot) * 100 + Math.min(forwardProgress, step) * 4 - Math.sqrt(curProj.distSq) * 0.4;
       if (!bestTarget || score > bestTarget.score) {
         bestTarget = { x: nextProj.x, y: nextProj.y, score };
       }

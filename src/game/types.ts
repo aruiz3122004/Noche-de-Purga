@@ -884,6 +884,7 @@ export interface MinimapSnapshot {
   secretEscape: { name: string; sector: SectorId; x: number; y: number } | null;
   supplyDrops: { id: string; x: number; y: number; sector: SectorId }[];
   radarJammed: boolean;
+  staticCanvas?: HTMLCanvasElement | null;
 }
 
 export interface RunStats {

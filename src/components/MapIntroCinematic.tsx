@@ -1,11 +1,15 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, FastForward } from 'lucide-react';
+import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { createGamepadTracker, pollGamepadSnapshot, readBrowserGamepads } from '../game/gamepad';
 import { getMapIntroStory } from '../game/lore';
 import { MapId } from '../game/types';
 
 interface MapIntroCinematicProps {
   mapId: MapId;
+  loadProgress: number; // 0..1
+  loadStage: string;
+  isReady: boolean;
+  storyMode: boolean;
   onFinish: () => void;
 }
 
@@ -54,60 +58,102 @@ const SceneBackdrop: React.FC<{ theme: 'city' | 'jungle' | 'factory'; accent: st
   </svg>
 );
 
-export const MapIntroCinematic: React.FC<MapIntroCinematicProps> = ({ mapId, onFinish }) => {
+export const MapIntroCinematic: React.FC<MapIntroCinematicProps> = ({
+  mapId,
+  loadProgress,
+  loadStage,
+  isReady,
+  storyMode,
+  onFinish,
+}) => {
   const story = getMapIntroStory(mapId);
   const [slideIdx, setSlideIdx] = useState(0);
-  const [progress, setProgress] = useState(0);
+  const [slideProgress, setSlideProgress] = useState(0);
   const slideIdxRef = useRef(0);
   const finishedRef = useRef(false);
+  const waitingForReadyRef = useRef(false);
+  const isReadyRef = useRef(isReady);
   const trackerRef = useRef(createGamepadTracker());
 
+  isReadyRef.current = isReady;
+
   const safeFinish = useCallback(() => {
-    if (finishedRef.current) return;
+    if (!isReadyRef.current || finishedRef.current) return;
     finishedRef.current = true;
     onFinish();
   }, [onFinish]);
 
+  // In loading-only mode (storyMode === false), automatically enter once 100% rendered
+  useEffect(() => {
+    if (storyMode || !isReady) return;
+    const t = window.setTimeout(() => {
+      safeFinish();
+    }, 180);
+    return () => window.clearTimeout(t);
+  }, [storyMode, isReady, safeFinish]);
+
+  // In storyMode, if final slide auto-timer already completed while still loading, enter as soon as ready
+  useEffect(() => {
+    if (storyMode && isReady && waitingForReadyRef.current) {
+      safeFinish();
+    }
+  }, [storyMode, isReady, safeFinish]);
+
   const goNext = useCallback(() => {
+    if (!storyMode) return;
     const next = slideIdxRef.current + 1;
     if (next >= story.slides.length) {
-      safeFinish();
+      if (isReadyRef.current) {
+        safeFinish();
+      }
       return;
     }
     slideIdxRef.current = next;
     setSlideIdx(next);
-    setProgress(0);
-  }, [story.slides.length, safeFinish]);
+    setSlideProgress(0);
+  }, [storyMode, story.slides.length, safeFinish]);
 
   const goPrev = useCallback(() => {
+    if (!storyMode) return;
     const prev = slideIdxRef.current - 1;
     if (prev < 0) return;
     slideIdxRef.current = prev;
     setSlideIdx(prev);
-    setProgress(0);
-  }, []);
+    setSlideProgress(0);
+  }, [storyMode]);
 
-  // Smooth auto-advance timer per slide (throttled ~15Hz so React never re-renders at 60Hz)
+  // Smooth auto-advance timer per slide in storyMode (throttled ~15Hz so React never re-renders at 60Hz)
   useEffect(() => {
+    if (!storyMode) return;
     const start = performance.now();
     const timer = window.setInterval(() => {
       const pct = Math.min(1, (performance.now() - start) / SLIDE_DURATION_MS);
-      setProgress(pct);
+      setSlideProgress(pct);
       if (pct >= 1) {
         window.clearInterval(timer);
-        goNext();
+        if (slideIdxRef.current + 1 >= story.slides.length) {
+          if (isReadyRef.current) {
+            safeFinish();
+          } else {
+            waitingForReadyRef.current = true;
+          }
+        } else {
+          goNext();
+        }
       }
     }, 66);
     return () => window.clearInterval(timer);
-  }, [slideIdx, goNext]);
+  }, [storyMode, slideIdx, story.slides.length, goNext, safeFinish]);
 
-  // Keyboard & Gamepad skip/advance support
+  // Keyboard & Gamepad navigation (NO skip allowed — Escape and Cancel/Pause are strictly ignored!)
   useEffect(() => {
+    if (!storyMode) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.code === 'Escape') {
         e.preventDefault();
-        safeFinish();
-      } else if (e.code === 'Space' || e.code === 'Enter' || e.code === 'ArrowRight') {
+        return;
+      }
+      if (e.code === 'Space' || e.code === 'Enter' || e.code === 'ArrowRight') {
         e.preventDefault();
         goNext();
       } else if (e.code === 'ArrowLeft') {
@@ -119,9 +165,7 @@ export const MapIntroCinematic: React.FC<MapIntroCinematicProps> = ({ mapId, onF
     const gpTimer = window.setInterval(() => {
       const gp = pollGamepadSnapshot(readBrowserGamepads(), trackerRef.current);
       if (!gp.connected) return;
-      if (gp.pauseJustPressed || gp.cancelJustPressed) {
-        safeFinish();
-      } else if (gp.interactJustPressed || gp.nextWeaponJustPressed) {
+      if (gp.interactJustPressed || gp.nextWeaponJustPressed) {
         goNext();
       }
     }, 60);
@@ -129,10 +173,12 @@ export const MapIntroCinematic: React.FC<MapIntroCinematicProps> = ({ mapId, onF
       window.removeEventListener('keydown', onKey);
       window.clearInterval(gpTimer);
     };
-  }, [goNext, goPrev, safeFinish]);
+  }, [storyMode, goNext, goPrev]);
 
   const slide = story.slides[slideIdx] ?? story.slides[0];
   const isLast = slideIdx >= story.slides.length - 1;
+  const clampedLoad = Math.max(0, Math.min(1, loadProgress));
+  const pct = Math.round(clampedLoad * 100);
 
   return (
     <div
@@ -141,102 +187,172 @@ export const MapIntroCinematic: React.FC<MapIntroCinematicProps> = ({ mapId, onF
     >
       <SceneBackdrop theme={slide.sceneTheme} accent={slide.accentColor} />
 
-      {/* Cinematic Letterbox Top Bar */}
-      <div className="relative z-10 shrink-0 flex items-center justify-between px-5 sm:px-10 py-2.5 sm:py-4 [@media(max-height:520px)]:py-2 border-b border-white/10 bg-black/55">
-        <div className="flex flex-col">
-          <span className="font-mono-tabular text-[10px] sm:text-xs uppercase tracking-[0.26em] text-white/55">
-            {story.subtitle}
+      {/* Cinematic Letterbox Top Bar — Unskippable Live Loading Status */}
+      <div className="relative z-10 shrink-0 border-b border-white/10 bg-black/55">
+        <div className="flex items-center justify-between gap-4 px-5 sm:px-10 py-2.5 sm:py-4 [@media(max-height:520px)]:py-2">
+          <div className="flex flex-col min-w-0">
+            <span className="font-mono-tabular text-[10px] sm:text-xs uppercase tracking-[0.26em] text-white/55 truncate">
+              {story.subtitle}
+            </span>
+            <span className="font-display text-sm sm:text-lg [@media(max-height:520px)]:text-sm font-bold tracking-[0.2em] uppercase text-white truncate">
+              {story.mapTitle}
+            </span>
+          </div>
+
+          <div
+            data-testid="loading-status-badge"
+            className="flex flex-col items-end shrink-0 text-right"
+          >
+            <div className="inline-flex items-center gap-2 font-mono-tabular text-[11px] sm:text-xs font-bold uppercase tracking-[0.2em]">
+              <span
+                className={`inline-block w-2 h-2 rounded-full ${
+                  isReady ? 'bg-emerald-400' : 'bg-[#dc2626] animate-pulse'
+                }`}
+              />
+              <span className={isReady ? 'text-emerald-300' : 'text-white/90'}>
+                {isReady ? 'MAPA LISTO · 100%' : `CARGANDO · ${pct}%`}
+              </span>
+            </div>
+            <span className="font-mono-tabular text-[9.5px] sm:text-[10.5px] tracking-[0.12em] text-white/55 max-w-[190px] sm:max-w-[280px] truncate">
+              {loadStage}
+            </span>
+          </div>
+        </div>
+
+        {/* Full-width real-time loading bar along top bar edge */}
+        <div className="h-[2.5px] w-full bg-white/12 overflow-hidden">
+          <div
+            data-testid="loading-progress-bar"
+            className="h-full origin-left transition-transform duration-150 ease-out"
+            style={{
+              backgroundColor: isReady ? '#34d399' : slide.accentColor,
+              transform: `scaleX(${clampedLoad})`,
+            }}
+          />
+        </div>
+      </div>
+
+      {/* Center Stage: Story Slide OR Pure Loading Screen */}
+      {storyMode ? (
+        <div className="relative z-10 flex-1 min-h-0 flex flex-col items-center justify-center px-6 sm:px-16 py-2 max-w-4xl mx-auto text-center overflow-y-auto">
+          <span
+            className="font-mono-tabular text-[10px] sm:text-xs font-bold uppercase tracking-[0.28em]"
+            style={{ color: slide.accentColor }}
+          >
+            {slide.kicker}
           </span>
-          <span className="font-display text-sm sm:text-lg [@media(max-height:520px)]:text-sm font-bold tracking-[0.2em] uppercase text-white">
+
+          <h1 className="font-display text-xl sm:text-4xl md:text-5xl [@media(max-height:520px)]:text-xl font-bold uppercase tracking-[0.14em] text-white hud-title-shadow mt-1.5 sm:mt-3 [@media(max-height:520px)]:mt-1 leading-tight">
+            {slide.headline}
+          </h1>
+
+          <div
+            className="w-16 sm:w-28 h-[2px] my-2 sm:my-4 [@media(max-height:520px)]:my-1.5 shrink-0"
+            style={{ backgroundColor: slide.accentColor }}
+          />
+
+          <p
+            data-testid="cinematic-body"
+            className="font-hud text-sm sm:text-lg md:text-xl [@media(max-height:520px)]:text-[13px] [@media(max-height:520px)]:leading-snug leading-relaxed text-white/88 max-w-2xl hud-text-shadow"
+          >
+            {slide.body}
+          </p>
+        </div>
+      ) : (
+        <div className="relative z-10 flex-1 min-h-0 flex flex-col items-center justify-center px-6 sm:px-16 py-4 max-w-2xl mx-auto text-center">
+          <span
+            className="font-mono-tabular text-[10px] sm:text-xs font-bold uppercase tracking-[0.3em]"
+            style={{ color: slide.accentColor }}
+          >
+            PREPARANDO PARTIDA
+          </span>
+
+          <h1 className="font-display text-2xl sm:text-5xl [@media(max-height:520px)]:text-2xl font-bold uppercase tracking-[0.18em] text-white hud-title-shadow mt-2 leading-tight">
             {story.mapTitle}
-          </span>
+          </h1>
+
+          <p className="font-hud text-sm sm:text-base text-white/80 tracking-[0.08em] mt-2 hud-text-shadow">
+            {story.objectiveSummary}
+          </p>
+
+          <div className="w-full max-w-md mt-6 sm:mt-8 flex flex-col gap-2">
+            <div className="h-1.5 w-full bg-white/15 overflow-hidden">
+              <div
+                className="h-full origin-left transition-transform duration-150 ease-out"
+                style={{
+                  backgroundColor: isReady ? '#34d399' : slide.accentColor,
+                  transform: `scaleX(${clampedLoad})`,
+                }}
+              />
+            </div>
+            <div className="flex items-center justify-between font-mono-tabular text-[11px] sm:text-xs uppercase tracking-[0.16em] text-white/75">
+              <span className="truncate">{loadStage}</span>
+              <span className="font-bold text-white shrink-0 ml-3">{pct}%</span>
+            </div>
+          </div>
         </div>
+      )}
 
-        <button
-          type="button"
-          data-testid="skip-cinematic-btn"
-          onClick={safeFinish}
-          className="inline-flex items-center gap-2 font-hud text-xs sm:text-sm font-bold uppercase tracking-[0.2em] text-white/80 hover:text-white border-b-2 border-white/35 hover:border-[#dc2626] pb-1 cursor-pointer transition-colors"
-        >
-          <span>SALTAR</span>
-          <FastForward className="w-4 h-4" />
-        </button>
-      </div>
-
-      {/* Story Slide Center Stage (compact in mobile landscape so footer is NEVER clipped!) */}
-      <div className="relative z-10 flex-1 min-h-0 flex flex-col items-center justify-center px-6 sm:px-16 py-2 max-w-4xl mx-auto text-center overflow-y-auto">
-        <span
-          className="font-mono-tabular text-[10px] sm:text-xs font-bold uppercase tracking-[0.28em]"
-          style={{ color: slide.accentColor }}
-        >
-          {slide.kicker}
-        </span>
-
-        <h1 className="font-display text-xl sm:text-4xl md:text-5xl [@media(max-height:520px)]:text-xl font-bold uppercase tracking-[0.14em] text-white hud-title-shadow mt-1.5 sm:mt-3 [@media(max-height:520px)]:mt-1 leading-tight">
-          {slide.headline}
-        </h1>
-
-        <div
-          className="w-16 sm:w-28 h-[2px] my-2 sm:my-4 [@media(max-height:520px)]:my-1.5 shrink-0"
-          style={{ backgroundColor: slide.accentColor }}
-        />
-
-        <p
-          data-testid="cinematic-body"
-          className="font-hud text-sm sm:text-lg md:text-xl [@media(max-height:520px)]:text-[13px] [@media(max-height:520px)]:leading-snug leading-relaxed text-white/88 max-w-2xl hud-text-shadow"
-        >
-          {slide.body}
-        </p>
-      </div>
-
-      {/* Cinematic Letterbox Footer + Progress Bar + Next/Enter */}
+      {/* Cinematic Letterbox Footer */}
       <div className="relative z-10 shrink-0 px-5 sm:px-10 py-2.5 sm:py-4 [@media(max-height:520px)]:py-2 pb-[max(0.65rem,env(safe-area-inset-bottom))] border-t border-white/10 bg-black/75 flex flex-col gap-2">
-        {/* Slide progress segments */}
-        <div className="grid grid-cols-3 gap-2 max-w-md mx-auto w-full">
-          {story.slides.map((_, idx) => {
-            const fill = idx < slideIdx ? 1 : idx === slideIdx ? progress : 0;
-            return (
-              <div key={idx} className="h-[2.5px] bg-white/18 overflow-hidden">
-                <div
-                  className="h-full origin-left transition-none"
-                  style={{
-                    backgroundColor: slide.accentColor,
-                    transform: `scaleX(${fill})`,
-                  }}
-                />
-              </div>
-            );
-          })}
-        </div>
+        {storyMode && (
+          <div className="grid grid-cols-3 gap-2 max-w-md mx-auto w-full">
+            {story.slides.map((_, idx) => {
+              const fill = idx < slideIdx ? 1 : idx === slideIdx ? slideProgress : 0;
+              return (
+                <div key={idx} className="h-[2.5px] bg-white/18 overflow-hidden">
+                  <div
+                    className="h-full origin-left transition-none"
+                    style={{
+                      backgroundColor: slide.accentColor,
+                      transform: `scaleX(${fill})`,
+                    }}
+                  />
+                </div>
+              );
+            })}
+          </div>
+        )}
 
         <div className="flex items-center justify-between gap-4">
           <span className="font-mono-tabular text-[11px] sm:text-xs uppercase tracking-[0.14em] text-white/80 truncate">
-            {slideIdx + 1}/{story.slides.length} · {story.objectiveSummary}
+            {storyMode
+              ? `${slideIdx + 1}/${story.slides.length} · ${story.objectiveSummary}`
+              : 'Renderizando mapa, enemigos y texturas antes de iniciar...'}
           </span>
 
-          <div className="flex items-center gap-4 shrink-0">
-            {slideIdx > 0 && (
+          {storyMode && (
+            <div className="flex items-center gap-4 shrink-0">
+              {slideIdx > 0 && (
+                <button
+                  type="button"
+                  data-testid="prev-cinematic-btn"
+                  onClick={goPrev}
+                  className="inline-flex items-center gap-1 shrink-0 font-display text-xs sm:text-sm font-bold uppercase tracking-[0.18em] text-white/75 hover:text-white border-b-2 border-white/25 hover:border-white pb-0.5 cursor-pointer transition-colors"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                  <span>« Anterior</span>
+                </button>
+              )}
+
               <button
                 type="button"
-                data-testid="prev-cinematic-btn"
-                onClick={goPrev}
-                className="inline-flex items-center gap-1 shrink-0 font-display text-xs sm:text-sm font-bold uppercase tracking-[0.18em] text-white/75 hover:text-white border-b-2 border-white/25 hover:border-white pb-0.5 cursor-pointer transition-colors"
+                data-testid="next-cinematic-btn"
+                disabled={isLast && !isReady}
+                onClick={goNext}
+                className={`inline-flex items-center gap-1.5 shrink-0 font-display text-xs sm:text-sm font-bold uppercase tracking-[0.2em] border-b-2 pb-0.5 transition-colors ${
+                  isLast && !isReady
+                    ? 'text-white/45 border-white/25 cursor-not-allowed'
+                    : 'text-white border-[#dc2626] hover:border-white cursor-pointer'
+                }`}
               >
-                <ChevronLeft className="w-4 h-4" />
-                <span>« Anterior</span>
+                <span>
+                  {isLast ? (isReady ? 'ENTRAR AL MAPA' : `CARGANDO ${pct}%`) : 'SIGUIENTE'}
+                </span>
+                {(!isLast || isReady) && <ChevronRight className="w-4 h-4" />}
               </button>
-            )}
-
-            <button
-              type="button"
-              data-testid="next-cinematic-btn"
-              onClick={goNext}
-              className="inline-flex items-center gap-1.5 shrink-0 font-display text-xs sm:text-sm font-bold uppercase tracking-[0.2em] text-white border-b-2 border-[#dc2626] hover:border-white pb-0.5 cursor-pointer transition-colors"
-            >
-              <span>{isLast ? 'ENTRAR AL MAPA' : 'SIGUIENTE'}</span>
-              <ChevronRight className="w-4 h-4" />
-            </button>
-          </div>
+            </div>
+          )}
         </div>
       </div>
     </div>

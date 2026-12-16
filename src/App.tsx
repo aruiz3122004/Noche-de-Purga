@@ -206,7 +206,15 @@ export default function App() {
   const [globalConfig, setGlobalConfig] = useState<GlobalGameConfig>(() => loadGlobalConfig());
   const [configOpen, setConfigOpen] = useState(false);
   const [wikiOpen, setWikiOpen] = useState(false);
-  const [cinematicMapId, setCinematicMapId] = useState<MapId | null>(null);
+  const [loadingScreen, setLoadingScreen] = useState<{
+    mapId: MapId;
+    storyMode: boolean;
+    progress: number;
+    stage: string;
+    ready: boolean;
+    kind: 'single' | 'coop';
+  } | null>(null);
+  const loadSessionRef = useRef(0);
   const [mpOpen, setMpOpen] = useState(false);
   const [mpConnected, setMpConnected] = useState(false);
   const [mpConnecting, setMpConnecting] = useState(false);
@@ -242,8 +250,11 @@ export default function App() {
   });
   const mpClientRef = useRef<MultiplayerClient | null>(null);
   const mpRoomRef = useRef<RoomStatePayload | null>(null);
+  const pendingRejoinCodeRef = useRef<string | null>(null);
   const playerNameRef = useRef(playerName);
+  const skinIdRef = useRef(globalConfig.skinId);
   playerNameRef.current = playerName;
+  skinIdRef.current = globalConfig.skinId;
   mpRoomRef.current = mpRoom;
 
   useEffect(() => {
@@ -413,24 +424,36 @@ export default function App() {
     };
   }, []);
 
-  // Periodic multiplayer sync loop (15Hz player state including pause heartbeats; Bun broadcasts 10Hz snapshots)
+  // Periodic multiplayer sync loop (20Hz player state incl. pause heartbeats; Bun broadcasts 20Hz delta snapshots)
   useEffect(() => {
     if ((mode !== 'playing' && mode !== 'paused') || !coopStarted || !mpRoom) return;
-    let lastSerialized = '';
+    let lastX = NaN;
+    let lastY = NaN;
+    let lastFacing = NaN;
+    let lastFlags = '';
     let lastSentAt = 0;
     const playerTimer = window.setInterval(() => {
       const client = mpClientRef.current;
       const engine = engineRef.current;
       if (!client?.isConnected() || !engine) return;
       const state = engine.getLocalPlayerSyncState();
-      const serialized = JSON.stringify(state);
+      const flags = `${state.floor}|${state.hp}|${state.flashlightOn ? 1 : 0}|${state.sprinting ? 1 : 0}|${state.inVent ? 1 : 0}|${state.hiding ? 1 : 0}|${state.weapon}|${state.swinging ? 1 : 0}|${state.muzzleFlash ? 1 : 0}|${state.paused ? 1 : 0}|${state.alive ? 1 : 0}`;
       const now = performance.now();
-      if (serialized !== lastSerialized || now - lastSentAt >= 500) {
-        lastSerialized = serialized;
+      if (
+        state.x !== lastX ||
+        state.y !== lastY ||
+        state.facing !== lastFacing ||
+        flags !== lastFlags ||
+        now - lastSentAt >= 500
+      ) {
+        lastX = state.x;
+        lastY = state.y;
+        lastFacing = state.facing;
+        lastFlags = flags;
         lastSentAt = now;
         client.sendPlayerState(state);
       }
-    }, 66);
+    }, 50);
 
     return () => {
       window.clearInterval(playerTimer);
@@ -444,8 +467,10 @@ export default function App() {
         onRoomState: (state) => {
           setMpError(null);
           setMpRoom(state);
+          pendingRejoinCodeRef.current = state.started ? null : state.code;
         },
         onGameStarted: (payload) => {
+          pendingRejoinCodeRef.current = null;
           setMpOpen(false);
           setMapId(payload.mapId);
           setDifficulty(payload.difficulty);
@@ -454,7 +479,10 @@ export default function App() {
           setMpRoom((prev) => (prev ? { ...prev, started: true, seed: payload.seed } : prev));
           setCoopStarted(true);
           void tryEnterMobileLandscape();
-          engineRef.current?.startCoopGame(
+          const engine = engineRef.current;
+          if (!engine) return;
+          // Initialize coop world state immediately so incoming 20Hz server snapshots & events apply during loading
+          engine.initCoopWorldImmediate(
             payload.seed,
             payload.mapId,
             payload.difficulty,
@@ -464,9 +492,35 @@ export default function App() {
             isHost,
             payload.players
           );
-          if (engineRef.current) {
-            mpClientRef.current?.sendPlayerState(engineRef.current.getLocalPlayerSyncState());
-          }
+          mpClientRef.current?.sendPlayerState(engine.getLocalPlayerSyncState());
+
+          const sessionId = ++loadSessionRef.current;
+          const startedAt = performance.now();
+          setLoadingScreen({
+            mapId: payload.mapId,
+            storyMode: false,
+            progress: 0.06,
+            stage: 'Sincronizando sala y texturas...',
+            ready: false,
+            kind: 'coop',
+          });
+          void engine
+            .bakeVisualCachesAsync((progress, stage) => {
+              if (loadSessionRef.current !== sessionId) return;
+              setLoadingScreen((prev) =>
+                prev ? { ...prev, progress: Math.max(prev.progress, progress), stage } : prev
+              );
+            }, 0.12)
+            .then((ok) => {
+              if (!ok || loadSessionRef.current !== sessionId) return;
+              const remaining = Math.max(0, 700 - (performance.now() - startedAt));
+              window.setTimeout(() => {
+                if (loadSessionRef.current !== sessionId) return;
+                setLoadingScreen((prev) =>
+                  prev ? { ...prev, progress: 1, stage: 'Mapa y enemigos listos', ready: true } : prev
+                );
+              }, remaining);
+            });
         },
         onRemotePlayerState: (fromId, state) => {
           engineRef.current?.upsertRemotePlayer({ ...state, id: fromId });
@@ -494,6 +548,9 @@ export default function App() {
           pushCoopNotice(message, 6500);
         },
         onKicked: ({ message }) => {
+          loadSessionRef.current++;
+          setLoadingScreen(null);
+          pendingRejoinCodeRef.current = null;
           setCoopStarted(false);
           setMpRoom(null);
           mpClientRef.current?.disconnect();
@@ -528,6 +585,28 @@ export default function App() {
     }
     return mpClientRef.current;
   }, [pushCoopNotice]);
+
+  // Auto-rejoin lobby room if mobile OS suspended the WebSocket while switching apps
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.hidden) return;
+      const code = pendingRejoinCodeRef.current;
+      if (!code || coopStarted) return;
+      const client = mpClientRef.current;
+      if (client && client.isConnected()) return;
+      void getOrConnectMpClient()
+        .then((c) => {
+          if (pendingRejoinCodeRef.current === code) {
+            c.joinRoom(code, playerNameRef.current, skinIdRef.current);
+          }
+        })
+        .catch(() => {
+          // Error surfaced via mpError
+        });
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, [coopStarted, getOrConnectMpClient]);
 
   const handleChangePlayerName = (next: string) => {
     setPlayerName(next);
@@ -578,27 +657,75 @@ export default function App() {
     }
   }, []);
 
+  const beginSinglePlayerLoad = useCallback(
+    (targetMapId: MapId, targetDifficulty: DifficultyLevel, targetCompanions: number, showStory: boolean) => {
+      const engine = engineRef.current;
+      if (!engine) return;
+      engine.clearCoopSession();
+      void tryEnterMobileLandscape();
+
+      const sessionId = ++loadSessionRef.current;
+      const startedAt = performance.now();
+      setLoadingScreen({
+        mapId: targetMapId,
+        storyMode: showStory,
+        progress: 0.04,
+        stage: 'Generando mundo y rutas IA...',
+        ready: false,
+        kind: 'single',
+      });
+
+      void engine
+        .prepareMatchAsync(
+          {
+            mapId: targetMapId,
+            difficulty: targetDifficulty,
+            companionCount: targetCompanions,
+          },
+          (progress, stage) => {
+            if (loadSessionRef.current !== sessionId) return;
+            setLoadingScreen((prev) =>
+              prev ? { ...prev, progress: Math.max(prev.progress, progress), stage } : prev
+            );
+          }
+        )
+        .then((ok) => {
+          if (!ok || loadSessionRef.current !== sessionId) return;
+          const minDurationMs = showStory ? 650 : 850;
+          const remaining = Math.max(0, minDurationMs - (performance.now() - startedAt));
+          window.setTimeout(() => {
+            if (loadSessionRef.current !== sessionId) return;
+            setLoadingScreen((prev) =>
+              prev ? { ...prev, progress: 1, stage: 'Mapa y enemigos listos', ready: true } : prev
+            );
+          }, remaining);
+        });
+    },
+    []
+  );
+
   const handleRequestStartMatch = () => {
-    engineRef.current?.clearCoopSession();
-    void tryEnterMobileLandscape();
-    if (globalConfig.showIntroCinematic) {
-      setCinematicMapId(mapId);
-    } else {
-      engineRef.current?.startNewGame(undefined, true, mapId, companionCount);
-    }
+    beginSinglePlayerLoad(mapId, difficulty, companionCount, true);
   };
 
-  const handleFinishCinematic = useCallback(() => {
-    setCinematicMapId(null);
-    engineRef.current?.startNewGame(undefined, true, mapId, companionCount);
-  }, [mapId, companionCount]);
+  const handleFinishLoadingScreen = useCallback(() => {
+    setLoadingScreen((current) => {
+      if (!current || !current.ready) return current;
+      if (current.kind === 'coop') {
+        engineRef.current?.activateCoopMatch();
+      } else {
+        engineRef.current?.activatePreparedMatch(true);
+      }
+      return null;
+    });
+  }, []);
 
   return (
     <main className="relative w-screen h-screen w-[100dvw] h-[100dvh] overflow-hidden bg-[#07080a]">
       {/* Isolated Canvas Container: React HUD updates never tear down or reset the 60fps loop */}
       <div ref={mountRef} className="fixed inset-0 w-full h-full" />
 
-      {mode === 'title' && !cinematicMapId && (
+      {mode === 'title' && !loadingScreen && (
         <TitleOverlay
           mapId={mapId}
           onSelectMap={handleSelectMap}
@@ -606,10 +733,6 @@ export default function App() {
           onSelectCompanions={handleSelectCompanions}
           difficulty={difficulty}
           onSelectDifficulty={handleSelectDifficulty}
-          showIntroCinematic={globalConfig.showIntroCinematic}
-          onToggleIntroCinematic={(enabled) =>
-            handleUpdateGlobalConfig({ ...globalConfig, showIntroCinematic: enabled })
-          }
           keybinds={globalConfig.keybinds}
           onOpenConfig={() => setConfigOpen(true)}
           onOpenWiki={() => setWikiOpen(true)}
@@ -623,8 +746,15 @@ export default function App() {
         />
       )}
 
-      {cinematicMapId && (
-        <MapIntroCinematic mapId={cinematicMapId} onFinish={handleFinishCinematic} />
+      {loadingScreen && (
+        <MapIntroCinematic
+          mapId={loadingScreen.mapId}
+          loadProgress={loadingScreen.progress}
+          loadStage={loadingScreen.stage}
+          isReady={loadingScreen.ready}
+          storyMode={loadingScreen.storyMode}
+          onFinish={handleFinishLoadingScreen}
+        />
       )}
 
       {mode === 'playing' && (
@@ -692,8 +822,10 @@ export default function App() {
             handleUpdateGlobalConfig({ ...globalConfig, sensitivity })
           }
           onResume={() => engineRef.current?.togglePause()}
-          onRestart={() => engineRef.current?.startNewGame(undefined, true, mapId, companionCount)}
+          onRestart={() => beginSinglePlayerLoad(mapId, difficulty, companionCount, false)}
           onTitle={() => {
+            loadSessionRef.current++;
+            setLoadingScreen(null);
             setCoopStarted(false);
             setMpRoom(null);
             mpClientRef.current?.leaveRoom();
@@ -740,6 +872,7 @@ export default function App() {
             }
           }}
           onLeaveRoom={() => {
+            pendingRejoinCodeRef.current = null;
             setCoopStarted(false);
             mpClientRef.current?.leaveRoom();
             setMpRoom(null);
