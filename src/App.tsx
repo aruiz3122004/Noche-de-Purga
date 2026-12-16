@@ -634,6 +634,7 @@ export default function App() {
           mapExpanded={mapExpanded}
           onSetMapExpanded={(exp) => {
             if (exp) setInventoryState(false);
+            engineRef.current?.clearInputs();
             setMapExpanded(exp);
           }}
           onToggleMute={() => engineRef.current?.toggleMute()}

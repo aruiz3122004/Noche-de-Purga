@@ -113,6 +113,16 @@ export const GameHud: React.FC<GameHudProps> = ({
     }
   };
 
+  // Prevent stuck touch joystick/sprint movement when opening or closing the map, CCTV, or dying on mobile
+  useEffect(() => {
+    activePointerId.current = null;
+    sprintPointerId.current = null;
+    setSprintActive(false);
+    setKnobVisual(0, 0);
+    onTouchMove(0, 0);
+    onTouchSprint(false);
+  }, [mapExpanded, hud.cctvOpen, hud.hp <= 0, onTouchMove, onTouchSprint]);
+
   /**
    * True multi-touch handler for mobile buttons: triggers immediately on `pointerdown`
    * so players can move with the joystick (finger 1), sprint (finger 2), and attack /

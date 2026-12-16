@@ -44,7 +44,7 @@ const ToggleSlider: React.FC<{ checked: boolean }> = ({ checked }) => (
 const SkinPreviewSvg: React.FC<{ skin: PlayerSkinDef }> = ({ skin }) => (
   <svg
     viewBox="-44 -44 88 88"
-    className="w-40 h-40 sm:w-48 sm:h-48 drop-shadow-[0_12px_28px_rgba(0,0,0,0.95)]"
+    className="w-40 h-40 sm:w-48 sm:h-48 [@media(max-height:560px)]:w-24 [@media(max-height:560px)]:h-24 shrink-0 drop-shadow-[0_12px_28px_rgba(0,0,0,0.95)]"
     role="img"
     aria-label={`Vista previa de skin ${skin.name}`}
   >
@@ -274,66 +274,76 @@ export const GlobalConfigModal: React.FC<GlobalConfigModalProps> = ({
   return (
     <div
       data-testid="global-config-modal"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#040508]/92 px-4 py-5 select-none pointer-events-auto"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#040508]/92 px-3 py-3 sm:px-4 sm:py-5 [@media(max-height:560px)]:p-2 select-none pointer-events-auto"
       onClick={() => {
         if (!listeningAction) onClose();
       }}
     >
       <div
-        className="w-full max-w-4xl max-h-[90vh] flex flex-col border-t border-b border-white/18 bg-[#07090e]/96 px-6 sm:px-9 py-5 shadow-[0_24px_80px_rgba(0,0,0,0.95)]"
+        className="w-full max-w-4xl max-h-[92dvh] [@media(max-height:560px)]:max-h-[97dvh] flex flex-col border-t border-b border-white/18 bg-[#07090e]/96 px-5 sm:px-9 py-4 sm:py-5 [@media(max-height:560px)]:px-4 [@media(max-height:560px)]:py-2.5 shadow-[0_24px_80px_rgba(0,0,0,0.95)]"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Header */}
-        <div className="flex items-center justify-between gap-4 pb-3.5 border-b border-white/12">
-          <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-[0.2em] uppercase text-white hud-title-shadow">
-            CONFIGURACIÓN GLOBAL
-          </h2>
+        {/* Header + Tabs (merged into 1 row on compact landscape mobile to prevent vertical scrolling) */}
+        <div className="flex flex-col [@media(max-height:560px)]:flex-row [@media(max-height:560px)]:items-center [@media(max-height:560px)]:justify-between gap-2 border-b border-white/12 pb-2 [@media(max-height:560px)]:pb-1.5">
+          <div className="flex items-center justify-between gap-4 [@media(max-height:560px)]:gap-2">
+            <h2 className="font-display text-xl sm:text-3xl [@media(max-height:560px)]:text-sm font-bold tracking-[0.18em] uppercase text-white hud-title-shadow whitespace-nowrap">
+              CONFIGURACIÓN
+            </h2>
+            <button
+              type="button"
+              data-testid="close-global-config"
+              onClick={onClose}
+              className="[@media(max-height:560px)]:hidden inline-flex items-center gap-1.5 font-hud text-xs uppercase tracking-[0.18em] text-white/65 hover:text-white cursor-pointer py-1 outline-none"
+            >
+              <X className="w-4 h-4" />
+              <span>Cerrar</span>
+            </button>
+          </div>
+
+          <div className="flex items-center gap-6 sm:gap-8 [@media(max-height:560px)]:gap-4 pt-1 [@media(max-height:560px)]:pt-0">
+            {(
+              [
+                { id: 'controls', label: 'Controles', icon: <Keyboard className="w-4 h-4 [@media(max-height:560px)]:w-3.5 [@media(max-height:560px)]:h-3.5" /> },
+                { id: 'editor', label: 'Modo Editor', icon: <Sliders className="w-4 h-4 [@media(max-height:560px)]:w-3.5 [@media(max-height:560px)]:h-3.5" /> },
+                { id: 'skin', label: 'Skins', icon: <User className="w-4 h-4 [@media(max-height:560px)]:w-3.5 [@media(max-height:560px)]:h-3.5" /> },
+              ] as const
+            ).map((t) => {
+              const active = tab === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  data-config-tab={t.id}
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    setListeningAction(null);
+                    setTab(t.id);
+                  }}
+                  className={`inline-flex items-center gap-1.5 pb-1.5 [@media(max-height:560px)]:pb-1 border-b-2 font-display text-sm sm:text-base [@media(max-height:560px)]:text-xs font-bold uppercase tracking-[0.14em] transition-colors cursor-pointer outline-none whitespace-nowrap ${
+                    active
+                      ? 'border-[#dc2626] text-white'
+                      : 'border-transparent text-white/45 hover:text-white/85'
+                  }`}
+                >
+                  {t.icon}
+                  <span>{t.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
           <button
             type="button"
-            data-testid="close-global-config"
             onClick={onClose}
-            className="inline-flex items-center gap-1.5 font-hud text-xs uppercase tracking-[0.18em] text-white/65 hover:text-white cursor-pointer py-1 outline-none"
+            className="hidden [@media(max-height:560px)]:inline-flex items-center gap-1 font-hud text-[11px] uppercase tracking-[0.14em] text-white/75 hover:text-white cursor-pointer py-0.5 outline-none shrink-0"
           >
             <X className="w-4 h-4" />
             <span>Cerrar</span>
           </button>
         </div>
 
-        {/* Minimalist Unboxed Navigation Tabs (zero ugly browser focus box) */}
-        <div className="flex items-center gap-8 pt-3.5 pb-2.5 border-b border-white/10">
-          {(
-            [
-              { id: 'controls', label: 'Controles', icon: <Keyboard className="w-4 h-4" /> },
-              { id: 'editor', label: 'Modo Editor', icon: <Sliders className="w-4 h-4" /> },
-              { id: 'skin', label: 'Skins', icon: <User className="w-4 h-4" /> },
-            ] as const
-          ).map((t) => {
-            const active = tab === t.id;
-            return (
-              <button
-                key={t.id}
-                type="button"
-                data-config-tab={t.id}
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  setListeningAction(null);
-                  setTab(t.id);
-                }}
-                className={`inline-flex items-center gap-2 pb-2 border-b-2 font-display text-sm sm:text-base font-bold uppercase tracking-[0.16em] transition-colors cursor-pointer outline-none ${
-                  active
-                    ? 'border-[#dc2626] text-white'
-                    : 'border-transparent text-white/45 hover:text-white/85'
-                }`}
-              >
-                {t.icon}
-                <span>{t.label}</span>
-              </button>
-            );
-          })}
-        </div>
-
         {/* Content Body (dark slim scrollbar when needed on small viewports) */}
-        <div className="flex-1 overflow-y-auto py-4 pr-1 [scrollbar-width:thin] [scrollbar-color:rgba(255,255,255,0.22)_transparent]">
+        <div className="flex-1 overflow-y-auto py-4 [@media(max-height:560px)]:py-2 pr-1 [scrollbar-width:thin] [scrollbar-color:rgba(255,255,255,0.22)_transparent]">
           {tab === 'controls' && (
             <div className="flex flex-col gap-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
@@ -577,17 +587,17 @@ export const GlobalConfigModal: React.FC<GlobalConfigModalProps> = ({
           )}
 
           {tab === 'skin' && (
-            <div className="grid grid-cols-1 md:grid-cols-[196px_1fr] gap-6 items-center">
+            <div className="grid grid-cols-1 md:grid-cols-[196px_1fr] [@media(max-height:560px)]:grid-cols-[132px_1fr] gap-6 [@media(max-height:560px)]:gap-4 items-center">
               {/* Live Top-Down Character Preview */}
-              <div className="flex flex-col items-center justify-center py-4 border-b md:border-b-0 md:border-r border-white/10 pr-2">
+              <div className="flex flex-col items-center justify-center py-4 [@media(max-height:560px)]:py-1 border-b md:border-b-0 md:border-r [@media(max-height:560px)]:border-b-0 [@media(max-height:560px)]:border-r border-white/10 pr-2">
                 <SkinPreviewSvg skin={activeSkin} />
-                <span className="font-display text-lg font-bold uppercase tracking-[0.16em] text-white mt-3 text-center">
+                <span className="font-display text-lg [@media(max-height:560px)]:text-xs font-bold uppercase tracking-[0.14em] text-white mt-3 [@media(max-height:560px)]:mt-1 text-center">
                   {activeSkin.name}
                 </span>
               </div>
 
-              {/* 12 Survivor Skins Grid (clean emblem + crisp full name, zero verbose clutter) */}
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-4">
+              {/* 12 Survivor Skins Grid (clean emblem + crisp full name, zero scroll in landscape mobile) */}
+              <div className="grid grid-cols-2 sm:grid-cols-3 [@media(max-height:560px)]:grid-cols-3 gap-x-4 gap-y-4 [@media(max-height:560px)]:gap-x-3 [@media(max-height:560px)]:gap-y-2">
                 {PLAYER_SKINS.map((skin) => {
                   const selected = config.skinId === skin.id;
                   return (
@@ -600,7 +610,7 @@ export const GlobalConfigModal: React.FC<GlobalConfigModalProps> = ({
                         e.currentTarget.blur();
                         onChange({ ...config, skinId: skin.id });
                       }}
-                      className={`flex items-center gap-2.5 pb-2.5 border-b-2 text-left transition-all cursor-pointer outline-none ${
+                      className={`flex items-center gap-2.5 [@media(max-height:560px)]:gap-2 pb-2.5 [@media(max-height:560px)]:pb-1.5 border-b-2 text-left transition-all cursor-pointer outline-none ${
                         selected
                           ? 'border-[#dc2626] text-white'
                           : 'border-white/10 text-white/55 hover:text-white/95 hover:border-white/35'
@@ -608,11 +618,11 @@ export const GlobalConfigModal: React.FC<GlobalConfigModalProps> = ({
                     >
                       {/* Clean dual-tone skin swatch */}
                       <span
-                        className="w-7 h-7 rounded-full shrink-0 border border-white/45 flex items-center justify-center relative"
+                        className="w-7 h-7 [@media(max-height:560px)]:w-5 [@media(max-height:560px)]:h-5 rounded-full shrink-0 border border-white/45 flex items-center justify-center relative"
                         style={{ backgroundColor: skin.jacket }}
                       >
                         <span
-                          className="w-2.5 h-2.5 rounded-full border border-black/40"
+                          className="w-2.5 h-2.5 [@media(max-height:560px)]:w-2 [@media(max-height:560px)]:h-2 rounded-full border border-black/40"
                           style={{ backgroundColor: skin.face }}
                         />
                         <span
@@ -620,7 +630,7 @@ export const GlobalConfigModal: React.FC<GlobalConfigModalProps> = ({
                           style={{ backgroundColor: skin.accent }}
                         />
                       </span>
-                      <span className="font-display text-[11px] sm:text-xs font-bold uppercase tracking-[0.08em] whitespace-nowrap">
+                      <span className="font-display text-[11px] sm:text-xs [@media(max-height:560px)]:text-[10px] font-bold uppercase tracking-[0.06em] whitespace-nowrap truncate">
                         {skin.name}
                       </span>
                     </button>
@@ -632,14 +642,14 @@ export const GlobalConfigModal: React.FC<GlobalConfigModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-between pt-3.5 border-t border-white/12">
-          <span className="font-mono-tabular text-[11px] uppercase tracking-[0.16em] text-white/45">
+        <div className="flex items-center justify-between pt-3.5 [@media(max-height:560px)]:pt-1.5 border-t border-white/12">
+          <span className="font-mono-tabular text-[11px] [@media(max-height:560px)]:text-[10px] uppercase tracking-[0.16em] text-white/45">
             Guardado automático
           </span>
           <button
             type="button"
             onClick={onClose}
-            className="font-display text-sm font-bold uppercase tracking-[0.2em] text-white border-b-2 border-[#dc2626] hover:border-white pb-1 cursor-pointer transition-colors outline-none"
+            className="font-display text-sm [@media(max-height:560px)]:text-xs font-bold uppercase tracking-[0.2em] text-white border-b-2 border-[#dc2626] hover:border-white pb-0.5 cursor-pointer transition-colors outline-none"
           >
             Guardar y volver
           </button>

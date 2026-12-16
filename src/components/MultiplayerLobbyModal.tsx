@@ -86,15 +86,30 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
       aria-label="Sala Multijugador"
       className="fixed inset-0 z-40 bg-[#040508]/92 flex items-center justify-center p-3 sm:p-6 select-none overflow-y-auto"
     >
-      <div className="w-full max-w-2xl border border-white/15 bg-[#090b10]/95 p-4 sm:p-6 [@media(max-height:520px)]:p-3.5 shadow-[0_20px_60px_rgba(0,0,0,0.9)] flex flex-col gap-4 [@media(max-height:520px)]:gap-2.5 max-h-[94dvh] overflow-y-auto">
-        {/* Header */}
-        <div className="flex items-center justify-between border-b border-white/15 pb-2.5">
-          <div className="flex items-center gap-2.5">
-            <Users className="w-5 h-5 text-[#dc2626]" />
-            <h2 className="font-display text-lg sm:text-2xl font-bold tracking-[0.18em] uppercase text-white leading-none">
+      <div className="w-full max-w-2xl border border-white/15 bg-[#090b10]/95 p-4 sm:p-6 [@media(max-height:560px)]:px-4 [@media(max-height:560px)]:py-2.5 shadow-[0_20px_60px_rgba(0,0,0,0.9)] flex flex-col gap-4 [@media(max-height:560px)]:gap-2 max-h-[96dvh] overflow-y-auto">
+        {/* Header (includes inline Room Code on compact mobile landscape to eliminate vertical scroll) */}
+        <div className="flex items-center justify-between gap-2 border-b border-white/15 pb-2.5 [@media(max-height:560px)]:pb-1.5">
+          <div className="flex items-center gap-2">
+            <Users className="w-5 h-5 [@media(max-height:560px)]:w-4 [@media(max-height:560px)]:h-4 text-[#dc2626]" />
+            <h2 className="font-display text-lg sm:text-2xl [@media(max-height:560px)]:text-sm font-bold tracking-[0.18em] uppercase text-white leading-none">
               MULTIJUGADOR COOP
             </h2>
           </div>
+
+          {room && (
+            <div className="hidden [@media(max-height:560px)]:flex items-center gap-2 bg-black/55 border border-white/15 px-2.5 py-1">
+              <span className="font-mono-tabular text-[9px] uppercase tracking-[0.18em] text-white/50">Sala</span>
+              <span className="font-mono-tabular text-sm font-bold tracking-[0.22em] text-white">{room.code}</span>
+              <button
+                type="button"
+                onClick={handleCopyCode}
+                className="inline-flex items-center gap-1 text-[10px] font-hud uppercase tracking-[0.12em] text-white/75 hover:text-white cursor-pointer"
+              >
+                {copied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                <span>{copied ? 'Copiado' : 'Copiar'}</span>
+              </button>
+            </div>
+          )}
 
           <button
             type="button"
@@ -102,7 +117,7 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
             onClick={onClose}
             className="inline-flex items-center gap-1 bg-transparent border-0 p-1 text-white/70 hover:text-white cursor-pointer"
           >
-            <X className="w-5 h-5" />
+            <X className="w-5 h-5 [@media(max-height:560px)]:w-4 [@media(max-height:560px)]:h-4" />
           </button>
         </div>
 
@@ -186,9 +201,9 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
           </div>
         ) : (
           /* ACTIVE ROOM LOBBY VIEW */
-          <div className="flex flex-col gap-4 [@media(max-height:520px)]:gap-2.5">
-            {/* Room Code Strip */}
-            <div className="flex flex-wrap items-center justify-between gap-3 bg-black/50 border border-white/12 px-3.5 py-2.5">
+          <div className="flex flex-col gap-4 [@media(max-height:560px)]:gap-2">
+            {/* Room Code Strip (shown on desktop/tall viewports; merged into top header on compact landscape) */}
+            <div className="flex [@media(max-height:560px)]:hidden flex-wrap items-center justify-between gap-3 bg-black/50 border border-white/12 px-3.5 py-2.5">
               <div className="flex items-center gap-3">
                 <span className="font-mono-tabular text-[10px] uppercase tracking-[0.22em] text-white/50">
                   Sala
@@ -231,7 +246,7 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
                 return (
                   <div
                     key={pl ? pl.id : `empty-${idx}`}
-                    className={`relative border px-2 py-2.5 sm:py-3 flex flex-col items-center justify-between gap-1.5 transition-all ${cardRing}`}
+                    className={`relative border px-2 py-2.5 sm:py-3 [@media(max-height:560px)]:py-1.5 flex flex-col items-center justify-between gap-1.5 [@media(max-height:560px)]:gap-0.5 transition-all ${cardRing}`}
                   >
                     {isHostSlot && (
                       <Crown
@@ -241,7 +256,7 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
                     )}
 
                     {/* Individual Survivor Silhouette Icon */}
-                    <div className="relative flex items-center justify-center w-11 h-12 sm:w-12 sm:h-14">
+                    <div className="relative flex items-center justify-center w-11 h-12 sm:w-12 sm:h-14 [@media(max-height:560px)]:w-8 [@media(max-height:560px)]:h-9">
                       <svg
                         viewBox="0 0 48 56"
                         className={`w-full h-full transition-all duration-300 ${
@@ -301,20 +316,20 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
               })}
             </div>
 
-            {/* Map & Difficulty Selector: Strictly Aligned 1x1 Single Column Left & Right */}
-            <div className="grid grid-cols-2 gap-6 border-t border-white/12 pt-3">
-              <div className="flex flex-col items-start gap-1.5">
-                <span className="font-mono-tabular text-[10px] uppercase tracking-[0.22em] text-white/50">
-                  Mapa {isHost ? '(Elige como anfitrión)' : ''}
+            {/* Map & Difficulty Selector: Strictly Aligned 1x1 Single Column on desktop, compact inline on mobile landscape */}
+            <div className="grid grid-cols-2 gap-6 [@media(max-height:560px)]:gap-4 border-t border-white/12 pt-3 [@media(max-height:560px)]:pt-1.5">
+              <div className="flex flex-col items-start gap-1.5 [@media(max-height:560px)]:gap-1">
+                <span className="font-mono-tabular text-[10px] [@media(max-height:560px)]:text-[9px] uppercase tracking-[0.2em] text-white/50">
+                  Mapa {isHost ? '(Anfitrión)' : ''}
                 </span>
-                <div className="flex flex-col items-start gap-1.5">
+                <div className="flex flex-col [@media(max-height:560px)]:flex-row [@media(max-height:560px)]:flex-wrap items-start gap-1.5 [@media(max-height:560px)]:gap-x-3 [@media(max-height:560px)]:gap-y-0.5">
                   {MAPS.map((m) => (
                     <button
                       key={m.id}
                       type="button"
                       disabled={!isHost}
                       onClick={() => onUpdateSettings(m.id, room.difficulty)}
-                      className={`font-display text-xs sm:text-sm font-bold uppercase tracking-[0.14em] pb-0.5 border-b-2 whitespace-nowrap transition-colors ${
+                      className={`font-display text-xs sm:text-sm [@media(max-height:560px)]:text-[11px] font-bold uppercase tracking-[0.14em] pb-0.5 border-b-2 whitespace-nowrap transition-colors ${
                         room.mapId === m.id
                           ? 'border-[#dc2626] text-white'
                           : 'border-transparent text-white/45'
@@ -326,18 +341,18 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
                 </div>
               </div>
 
-              <div className="flex flex-col items-start gap-1.5">
-                <span className="font-mono-tabular text-[10px] uppercase tracking-[0.22em] text-white/50">
+              <div className="flex flex-col items-start gap-1.5 [@media(max-height:560px)]:gap-1">
+                <span className="font-mono-tabular text-[10px] [@media(max-height:560px)]:text-[9px] uppercase tracking-[0.2em] text-white/50">
                   Dificultad Base
                 </span>
-                <div className="flex flex-col items-start gap-1.5">
+                <div className="flex flex-col [@media(max-height:560px)]:flex-row [@media(max-height:560px)]:flex-wrap items-start gap-1.5 [@media(max-height:560px)]:gap-x-3 [@media(max-height:560px)]:gap-y-0.5">
                   {DIFFS.map((d) => (
                     <button
                       key={d.id}
                       type="button"
                       disabled={!isHost}
                       onClick={() => onUpdateSettings(room.mapId, d.id)}
-                      className={`font-hud text-xs sm:text-sm font-semibold uppercase tracking-[0.14em] pb-0.5 border-b-2 whitespace-nowrap transition-colors ${
+                      className={`font-hud text-xs sm:text-sm [@media(max-height:560px)]:text-[11px] font-semibold uppercase tracking-[0.14em] pb-0.5 border-b-2 whitespace-nowrap transition-colors ${
                         room.difficulty === d.id
                           ? 'border-[#dc2626] text-white'
                           : 'border-transparent text-white/45'
@@ -360,7 +375,7 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
             )}
 
             {/* Footer Actions */}
-            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/12 pt-3">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/12 pt-3 [@media(max-height:560px)]:pt-1.5">
               <button
                 type="button"
                 onClick={onLeaveRoom}
@@ -373,7 +388,7 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
                 <button
                   type="button"
                   onClick={handleAttemptStart}
-                  className="px-5 py-2 bg-[#991b1b] hover:bg-[#dc2626] text-white font-display text-sm font-bold uppercase tracking-[0.2em] cursor-pointer transition-colors"
+                  className="px-5 py-2 [@media(max-height:560px)]:px-4 [@media(max-height:560px)]:py-1.5 bg-[#991b1b] hover:bg-[#dc2626] text-white font-display text-sm [@media(max-height:560px)]:text-xs font-bold uppercase tracking-[0.2em] cursor-pointer transition-colors"
                 >
                   Iniciar Partida ({room.players.length}/4)
                 </button>
@@ -381,7 +396,7 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
                 <button
                   type="button"
                   onClick={() => onToggleReady(!selfPlayer?.ready)}
-                  className={`px-5 py-2 border font-display text-sm font-bold uppercase tracking-[0.2em] cursor-pointer transition-colors ${
+                  className={`px-5 py-2 [@media(max-height:560px)]:px-4 [@media(max-height:560px)]:py-1.5 border font-display text-sm [@media(max-height:560px)]:text-xs font-bold uppercase tracking-[0.2em] cursor-pointer transition-colors ${
                     selfPlayer?.ready
                       ? 'border-emerald-400 text-emerald-300 bg-emerald-500/15'
                       : 'border-white/35 text-white hover:bg-white/10'

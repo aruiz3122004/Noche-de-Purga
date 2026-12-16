@@ -622,9 +622,12 @@ function instantiateKiller(
 export function createInitialKillers(map: WorldMap, difficulty: DifficultyLevel): Killer[] {
   const roster = getRosterForMap(map.mapId);
   const count = getInitialKillerCountForMap(map.mapId);
-  const killers = roster.slice(0, count).map((bp, idx) =>
-    instantiateKiller(bp, `k_${bp.archetype}_${idx}`, bp.spawn, difficulty)
-  );
+  const killers = roster.slice(0, count).map((bp, idx) => {
+    const k = instantiateKiller(bp, `k_${bp.archetype}_${idx}`, bp.spawn, difficulty);
+    // Stagger initial A* pathfinding across the first ~2 seconds to eliminate frame-1 startup lag on mobile
+    k.pathRecalcTimer = 0.15 + idx * 0.14;
+    return k;
+  });
 
   // Assign random La Factoría parked car owners to distinct workers so killing them drops their car key!
   if (map.cars && map.cars.length > 0 && killers.length > 0) {

@@ -648,7 +648,9 @@ export class PurgeGameEngine {
     this.rng = createRng(seed ^ 0x51a7c3);
     this.map = generateMap(this.mapId, seed);
     this.map.pickups = filterPickupsByLootConfig(this.map.pickups, this.globalConfig.loot);
-    this.navGrid = buildNavGrid(this.map, 120);
+    this.navGrid = this.coopActive
+      ? { cellSize: 120, cols: 0, rows: 0, blocked: new Uint8Array(0) }
+      : buildNavGrid(this.map, 120);
     this.spawner = createSpawnerState(this.mapId);
     this.superBoss = createSuperBossState(this.mapId);
     this.companions = createCompanions(this.companionCount, this.map.playerSpawn, this.rng);
@@ -1713,7 +1715,12 @@ export class PurgeGameEngine {
     this.setMode('playing');
     if (fromUserGesture) {
       this.audio.setAmbientActive(true, 0.25);
-      this.audio.playPurgeSiren();
+      // Defer siren synthesis slightly so the first gameplay frames & HUD mount stay 60fps on mobile
+      window.setTimeout(() => {
+        if (this.mode === 'playing') {
+          this.audio.playPurgeSiren();
+        }
+      }, 120);
     }
     this.showBanner(
       this.mapId === 'factoria'
@@ -2727,7 +2734,7 @@ export class PurgeGameEngine {
     this.callbacks.onStateChange(next);
   }
 
-  private clearInputs(): void {
+  public clearInputs(): void {
     this.keysHeld.clear();
     this.justPressed.clear();
     this.touchMoveVec.x = 0;
