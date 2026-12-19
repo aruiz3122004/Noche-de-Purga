@@ -528,9 +528,9 @@ export function createSpawnerState(mapId: MapId = 'vecindario'): KillerSpawnerSt
 }
 
 function getDifficultyMultipliers(difficulty: DifficultyLevel): { speed: number; hp: number; vision: number } {
-  if (difficulty === 'pesadilla') return { speed: 1.24, hp: 1.32, vision: 1.2 };
-  if (difficulty === 'dificil') return { speed: 1.15, hp: 1.18, vision: 1.12 };
-  return { speed: 1.04, hp: 1.0, vision: 1.0 };
+  if (difficulty === 'pesadilla') return { speed: 1.32, hp: 1.4, vision: 1.35 };
+  if (difficulty === 'dificil') return { speed: 1.04, hp: 1.0, vision: 1.0 };
+  return { speed: 0.72, hp: 0.85, vision: 0.82 };
 }
 
 export function getSabotageCooldownForDifficulty(difficulty: DifficultyLevel): number {
@@ -1382,7 +1382,8 @@ function steerSmart(
 
 export function updateKillers(ctx: KillerUpdateContext): void {
   const { map, navGrid, player, killers, noiseRipples, speedMult, visionMult, difficulty, dt } = ctx;
-  const dmgMult = difficulty === 'pesadilla' ? 1.32 : difficulty === 'dificil' ? 1.15 : 1.0;
+  const dmgMult = difficulty === 'pesadilla' ? 1.45 : difficulty === 'dificil' ? 1.0 : 0.75;
+  const isNightmare = difficulty === 'pesadilla';
 
   let activeTokens = 0;
   let activeSaboteurs = 0;
@@ -1526,6 +1527,17 @@ export function updateKillers(ctx: KillerUpdateContext): void {
 
     // 2. Visual perception + Pack Coordination
     const seesPlayer = canKillerSeePlayer(k, player, map, visionMult);
+    // PESADILLA: Enemies ALWAYS know where the player is and relentlessly pursue them non-stop!
+    if (isNightmare && player.enemyBlindTimer <= 0) {
+      k.memory.lastSeenPos = { x: player.x, y: player.y };
+      k.memory.lastSeenFloor = player.floor;
+      k.memory.lastSeenAge = 0;
+      k.memory.aggressionBoost = Math.max(k.memory.aggressionBoost, 0.28);
+      if (k.state === 'patrol' || k.state === 'search' || k.state === 'investigate' || k.state === 'sabotage') {
+        k.state = 'chase';
+        k.stateTimer = 0;
+      }
+    }
     if (seesPlayer) {
       const wasCalm = k.state === 'patrol' || k.state === 'search' || k.state === 'sabotage';
       k.memory.lastSeenPos = { x: player.x, y: player.y };
@@ -1579,10 +1591,10 @@ export function updateKillers(ctx: KillerUpdateContext): void {
     const attackRange = k.archetype === 'carnicero' ? 58 : k.archetype === 'vigia' ? 64 : 50;
     // Realistic human foot-speed cap so enemies on foot can NEVER match a driving car (520 px/s)
     const effectiveChaseSpeed = Math.min(
-      265,
+      isNightmare ? 295 : 265,
       k.chaseSpeed * speedMult * (1 + k.memory.aggressionBoost)
     );
-    const effectivePatrolSpeed = Math.min(180, k.baseSpeed * speedMult);
+    const effectivePatrolSpeed = Math.min(isNightmare ? 200 : 180, k.baseSpeed * speedMult);
 
     // 2.5 Active Enemy Pursuit & Combat against LOYAL Survivor Companions (e.g. Mateo when !willBetray)
     // Secret traitors (willBetray === true) are NEVER seen, chased, or attacked — giving the player their tell!

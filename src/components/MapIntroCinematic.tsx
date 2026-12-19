@@ -191,9 +191,6 @@ export const MapIntroCinematic: React.FC<MapIntroCinematicProps> = ({
       <div className="relative z-10 shrink-0 border-b border-white/10 bg-black/55">
         <div className="flex items-center justify-between gap-4 px-5 sm:px-10 py-2.5 sm:py-4 [@media(max-height:520px)]:py-2">
           <div className="flex flex-col min-w-0">
-            <span className="font-mono-tabular text-[10px] sm:text-xs uppercase tracking-[0.26em] text-white/55 truncate">
-              {story.subtitle}
-            </span>
             <span className="font-display text-sm sm:text-lg [@media(max-height:520px)]:text-sm font-bold tracking-[0.2em] uppercase text-white truncate">
               {story.mapTitle}
             </span>
@@ -201,20 +198,22 @@ export const MapIntroCinematic: React.FC<MapIntroCinematicProps> = ({
 
           <div
             data-testid="loading-status-badge"
-            className="flex flex-col items-end shrink-0 text-right"
+            className="flex items-center gap-2.5 shrink-0"
+            aria-label={`${pct}%`}
           >
-            <div className="inline-flex items-center gap-2 font-mono-tabular text-[11px] sm:text-xs font-bold uppercase tracking-[0.2em]">
-              <span
-                className={`inline-block w-2 h-2 rounded-full ${
-                  isReady ? 'bg-emerald-400' : 'bg-[#dc2626] animate-pulse'
-                }`}
+            <div className="w-28 sm:w-40 h-2 bg-white/15 rounded-full overflow-hidden">
+              <div
+                className="h-full origin-left rounded-full transition-transform duration-150 ease-out"
+                style={{
+                  backgroundColor: isReady ? '#34d399' : slide.accentColor,
+                  transform: `scaleX(${clampedLoad})`,
+                }}
               />
-              <span className={isReady ? 'text-emerald-300' : 'text-white/90'}>
-                {isReady ? 'MAPA LISTO · 100%' : `CARGANDO · ${pct}%`}
-              </span>
             </div>
-            <span className="font-mono-tabular text-[9.5px] sm:text-[10.5px] tracking-[0.12em] text-white/55 max-w-[190px] sm:max-w-[280px] truncate">
-              {loadStage}
+            <span
+              className={`font-mono-tabular text-xs font-bold ${isReady ? 'text-emerald-300' : 'text-white/90'}`}
+            >
+              {pct}%
             </span>
           </div>
         </div>
@@ -235,14 +234,7 @@ export const MapIntroCinematic: React.FC<MapIntroCinematicProps> = ({
       {/* Center Stage: Story Slide OR Pure Loading Screen */}
       {storyMode ? (
         <div className="relative z-10 flex-1 min-h-0 flex flex-col items-center justify-center px-6 sm:px-16 py-2 max-w-4xl mx-auto text-center overflow-y-auto">
-          <span
-            className="font-mono-tabular text-[10px] sm:text-xs font-bold uppercase tracking-[0.28em]"
-            style={{ color: slide.accentColor }}
-          >
-            {slide.kicker}
-          </span>
-
-          <h1 className="font-display text-xl sm:text-4xl md:text-5xl [@media(max-height:520px)]:text-xl font-bold uppercase tracking-[0.14em] text-white hud-title-shadow mt-1.5 sm:mt-3 [@media(max-height:520px)]:mt-1 leading-tight">
+          <h1 className="font-display text-xl sm:text-4xl md:text-5xl [@media(max-height:520px)]:text-xl font-bold uppercase tracking-[0.14em] text-white hud-title-shadow leading-tight">
             {slide.headline}
           </h1>
 
@@ -331,7 +323,7 @@ export const MapIntroCinematic: React.FC<MapIntroCinematicProps> = ({
                   className="inline-flex items-center gap-1 shrink-0 font-display text-xs sm:text-sm font-bold uppercase tracking-[0.18em] text-white/75 hover:text-white border-b-2 border-white/25 hover:border-white pb-0.5 cursor-pointer transition-colors"
                 >
                   <ChevronLeft className="w-4 h-4" />
-                  <span>« Anterior</span>
+                  <span>Anterior</span>
                 </button>
               )}
 
@@ -340,11 +332,10 @@ export const MapIntroCinematic: React.FC<MapIntroCinematicProps> = ({
                 data-testid="next-cinematic-btn"
                 disabled={isLast && !isReady}
                 onClick={goNext}
-                className={`inline-flex items-center gap-1.5 shrink-0 font-display text-xs sm:text-sm font-bold uppercase tracking-[0.2em] border-b-2 pb-0.5 transition-colors ${
-                  isLast && !isReady
+                className={`inline-flex items-center gap-1.5 shrink-0 font-display text-xs sm:text-sm font-bold uppercase tracking-[0.2em] border-b-2 pb-0.5 transition-colors ${isLast && !isReady
                     ? 'text-white/45 border-white/25 cursor-not-allowed'
                     : 'text-white border-[#dc2626] hover:border-white cursor-pointer'
-                }`}
+                  }`}
               >
                 <span>
                   {isLast ? (isReady ? 'ENTRAR AL MAPA' : `CARGANDO ${pct}%`) : 'SIGUIENTE'}

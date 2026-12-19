@@ -247,6 +247,7 @@ export class PurgeGameEngine {
   private resizeObserver: ResizeObserver | null = null;
   private viewW = 1280;
   private viewH = 720;
+  private cameraZoom = 1;
   private dpr = 1;
   // Adaptive quality: 0 = best, 1 = reduced, 2 = minimum. Auto-adjusts from measured frame time.
   private qualityLevel = 0;
@@ -3407,6 +3408,8 @@ export class PurgeGameEngine {
     const rect = this.container.getBoundingClientRect();
     this.viewW = Math.max(320, Math.floor(rect.width));
     this.viewH = Math.max(240, Math.floor(rect.height));
+    // Responsive camera zoom: pulls camera back on small/mobile screens so players see much more of the world!
+    this.cameraZoom = clamp(Math.min(this.viewW / 1180, this.viewH / 640), 0.58, 1.0);
     const isAutomated = typeof navigator !== 'undefined' && navigator.webdriver === true;
     const coarse =
       (typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches) ||
@@ -3572,8 +3575,8 @@ export class PurgeGameEngine {
       this.mouseClientX = e.clientX - rect.left;
       this.mouseClientY = e.clientY - rect.top;
       this.pointerActive = true;
-      const worldMouseX = this.camX - this.viewW * 0.5 + this.mouseClientX;
-      const worldMouseY = this.camY - this.viewH * 0.5 + this.mouseClientY;
+      const worldMouseX = this.camX + (this.mouseClientX - this.viewW * 0.5) / this.cameraZoom;
+      const worldMouseY = this.camY + (this.mouseClientY - this.viewH * 0.5) / this.cameraZoom;
       this.player.facing = Math.atan2(worldMouseY - this.player.y, worldMouseX - this.player.x);
       this.triggerAttack();
       return;
@@ -4709,7 +4712,7 @@ export class PurgeGameEngine {
           this.player.inVent = false;
           this.player.activeVentId = null;
         }
-        const dmgMult = this.difficulty === 'pesadilla' ? 1.28 : this.difficulty === 'dificil' ? 1.12 : 1.0;
+        const dmgMult = this.difficulty === 'pesadilla' ? 1.45 : this.difficulty === 'dificil' ? 1.0 : 0.75;
         const scaledDmg = Math.round(damage * dmgMult);
         this.player.hp = Math.max(0, this.player.hp - scaledDmg);
         this.player.invulnTimer = 0.85;
@@ -5005,8 +5008,8 @@ export class PurgeGameEngine {
         this.pointerActive = false;
         p.facing = lerpAngle(p.facing, this.gamepadAimAngle, Math.min(1, 22 * turnSens * dt));
       } else if (this.pointerActive) {
-        const worldMouseX = this.camX - this.viewW * 0.5 + this.mouseClientX;
-        const worldMouseY = this.camY - this.viewH * 0.5 + this.mouseClientY;
+        const worldMouseX = this.camX + (this.mouseClientX - this.viewW * 0.5) / this.cameraZoom;
+        const worldMouseY = this.camY + (this.mouseClientY - this.viewH * 0.5) / this.cameraZoom;
         const targetAngle = Math.atan2(worldMouseY - p.y, worldMouseX - p.x);
         p.facing = lerpAngle(p.facing, targetAngle, Math.min(1, 22 * turnSens * dt));
       } else if (inputLen > 0.12) {
@@ -6925,8 +6928,11 @@ export class PurgeGameEngine {
     const shakeX = shakeMag > 0.1 ? (Math.random() * 2 - 1) * shakeMag : 0;
     const shakeY = shakeMag > 0.1 ? (Math.random() * 2 - 1) * shakeMag : 0;
 
-    const camLeft = this.camX - w * 0.5 + shakeX;
-    const camTop = this.camY - h * 0.5 + shakeY;
+    const zoom = this.cameraZoom;
+    const worldW = w / zoom;
+    const worldH = h / zoom;
+    const camLeft = this.camX - worldW * 0.5 + shakeX;
+    const camTop = this.camY - worldH * 0.5 + shakeY;
 
     const isSelva = this.mapId === 'selva';
     const isFactoria = this.mapId === 'factoria';
@@ -6936,6 +6942,7 @@ export class PurgeGameEngine {
       this.staticMapCache.seed === this.map.seed;
 
     ctx.save();
+    ctx.scale(zoom, zoom);
     ctx.translate(-camLeft, -camTop);
 
     if (hasBakedMap && this.staticMapCache) {
@@ -6944,14 +6951,14 @@ export class PurgeGameEngine {
       cache.frameCounter++;
       const patterns = this.getSurfacePatterns();
       const c0 = clamp(Math.floor(camLeft / cache.tileSize), 0, cache.cols - 1);
-      const c1 = clamp(Math.floor((camLeft + w) / cache.tileSize), 0, cache.cols - 1);
+      const c1 = clamp(Math.floor((camLeft + worldW) / cache.tileSize), 0, cache.cols - 1);
       const r0 = clamp(Math.floor(camTop / cache.tileSize), 0, cache.rows - 1);
-      const r1 = clamp(Math.floor((camTop + h) / cache.tileSize), 0, cache.rows - 1);
+      const r1 = clamp(Math.floor((camTop + worldH) / cache.tileSize), 0, cache.rows - 1);
 
       // Fill any tiny out-of-bounds camera margin
-      if (camLeft < 0 || camTop < 0 || camLeft + w > this.map.width || camTop + h > this.map.height) {
+      if (camLeft < 0 || camTop < 0 || camLeft + worldW > this.map.width || camTop + worldH > this.map.height) {
         ctx.fillStyle = isFactoria ? '#151920' : isSelva ? '#08130c' : '#0c120e';
-        ctx.fillRect(camLeft, camTop, w, h);
+        ctx.fillRect(camLeft, camTop, worldW, worldH);
       }
 
       for (let r = r0; r <= r1; r++) {
@@ -10406,33 +10413,41 @@ export class PurgeGameEngine {
   ): void {
     const lw = this.lightCanvas.width;
     const lh = this.lightCanvas.height;
-    const scaleX = lw / this.viewW;
-    const scaleY = lh / this.viewH;
+    const worldW = this.viewW / this.cameraZoom;
+    const worldH = this.viewH / this.cameraZoom;
+    const scaleX = lw / worldW;
+    const scaleY = lh / worldH;
     const lctx = this.lightCtx;
+    const isNightmare = this.difficulty === 'pesadilla';
 
     // Power-Up: Full-Map Illumination OR Light Surge Chaos Event OR La Factoría's active Artificial Power Plant!
+    // PESADILLA: 100% pitch black — no Bengala, no Power Plant, no street lamps, no ambient lift!
     const activeChaosId = this.chaosDirector?.activeEvent?.id ?? null;
-    const fullMapLit = this.player.mapLightTime > 0 || activeChaosId === 'light_surge';
+    const fullMapLit = !isNightmare && (this.player.mapLightTime > 0 || activeChaosId === 'light_surge');
     const isFactoria = this.mapId === 'factoria';
     const playerSector = getSectorAt(this.player.x, this.player.y);
-    const inBlackout = isFactoria ? !this.factoryPowerOn : !sectorPower[playerSector];
+    const inBlackout = isNightmare ? true : isFactoria ? !this.factoryPowerOn : !sectorPower[playerSector];
     const fogAdd =
       (this.matchTwist?.fogBonus ?? 0) * 0.35 + (activeChaosId === 'fog_bank' ? 0.14 : 0);
 
-    const destelloLightLift = Math.max(this.destelloFlash * 0.72, this.player.enemyBlindTimer > 0 ? 0.14 : 0);
-    const effectiveDarkness = fullMapLit
-      ? 0.14
-      : isFactoria && this.factoryPowerOn
-        ? clamp(0.18 + fogAdd - destelloLightLift, 0.08, 0.45)
-        : this.cctvOpen
-          ? 0.5
-          : clamp(
-              (inBlackout ? Math.max(baseDarkness + 0.14, 0.93) : baseDarkness + fogAdd) -
-                this.lightningFlash * 0.35 -
-                destelloLightLift,
-              0.12,
-              0.96
-            );
+    const destelloLightLift = isNightmare
+      ? Math.max(this.destelloFlash * 0.5, 0)
+      : Math.max(this.destelloFlash * 0.72, this.player.enemyBlindTimer > 0 ? 0.14 : 0);
+    const effectiveDarkness = isNightmare
+      ? clamp(1.0 - destelloLightLift, 0.5, 1.0)
+      : fullMapLit
+        ? 0.14
+        : isFactoria && this.factoryPowerOn
+          ? clamp(0.18 + fogAdd - destelloLightLift, 0.08, 0.45)
+          : this.cctvOpen
+            ? 0.5
+            : clamp(
+                (inBlackout ? Math.max(baseDarkness + 0.14, 0.93) : baseDarkness + fogAdd) -
+                  this.lightningFlash * 0.35 -
+                  destelloLightLift,
+                0.12,
+                0.96
+              );
 
     // Fast path: when the whole map is brightly lit (Bengala or La Factoría with power ON & flashlight off),
     // skip the offscreen destination-out render-target pass completely!
@@ -10440,7 +10455,7 @@ export class PurgeGameEngine {
     const flashOnForFast = specForFast
       ? specForFast.flashlightOn && !specForFast.hiding && !specForFast.inVent
       : this.player.flashlightOn && this.player.battery > 0.2 && !this.player.hidingSpotId && !this.player.inVent;
-    if (!this.cctvOpen && (fullMapLit || (isFactoria && this.factoryPowerOn && !flashOnForFast))) {
+    if (!isNightmare && !this.cctvOpen && (fullMapLit || (isFactoria && this.factoryPowerOn && !flashOnForFast))) {
       this.ctx.fillStyle = `rgba(20,28,38,${effectiveDarkness * 0.72})`;
       this.ctx.fillRect(0, 0, this.viewW, this.viewH);
       return;
@@ -10455,8 +10470,9 @@ export class PurgeGameEngine {
 
     lctx.globalCompositeOperation = 'source-over';
     lctx.clearRect(0, 0, lw, lh);
-    lctx.fillStyle =
-      fullMapLit || (isFactoria && this.factoryPowerOn)
+    lctx.fillStyle = isNightmare
+      ? `rgba(0,0,0,${effectiveDarkness})`
+      : fullMapLit || (isFactoria && this.factoryPowerOn)
         ? `rgba(20,28,38,${effectiveDarkness})`
         : isFactoria && !this.factoryPowerOn
           ? `rgba(18,4,6,${effectiveDarkness})`
@@ -10484,8 +10500,14 @@ export class PurgeGameEngine {
       const viewFlashOn = spec
         ? spec.flashlightOn && !spec.hiding
         : this.player.flashlightOn && this.player.battery > 0.2 && !this.player.hidingSpotId;
-      const haloRadius = viewHiding ? 58 : inBlackout ? 48 : 92;
-      punchGlow(viewX, viewY, haloRadius, inBlackout ? 0.65 : 0.85);
+      const haloRadius = isNightmare
+        ? (viewHiding ? 28 : 38)
+        : viewHiding
+          ? 58
+          : inBlackout
+            ? 48
+            : 92;
+      punchGlow(viewX, viewY, haloRadius, isNightmare ? 0.45 : inBlackout ? 0.65 : 0.85);
 
       if (!spec && this.player.muzzleFlashTimer > 0) {
         punchGlow(this.player.x, this.player.y, 260, 0.98);
@@ -10543,32 +10565,34 @@ export class PurgeGameEngine {
       }
     }
 
-    if (activeFloor === 0) {
-      for (const lamp of this.map.streetLamps) {
-        if (lamp.broken || (!sectorPower[lamp.sector] && !fullMapLit)) continue;
-        const flick = 0.92 + 0.08 * Math.sin(this.realTime * 7 + lamp.flickerPhase);
-        punchGlow(lamp.x, lamp.y, lamp.radius * flick, 0.88);
-      }
-      for (const barrel of this.map.burningBarrels) {
-        const flick = 0.9 + 0.1 * Math.sin(this.realTime * 10 + barrel.phase);
-        punchGlow(barrel.x, barrel.y, barrel.radius * flick, 0.95);
-      }
-      for (const term of this.map.cameraTerminals) {
-        if (sectorPower[term.sector]) punchGlow(term.x, term.y, 115, 0.72);
-      }
-    } else {
-      for (const st of this.map.stairs) {
-        const sx = st.x + st.w * 0.5;
-        const sy = st.y + st.h * 0.5;
-        if (sectorPower[getSectorAt(sx, sy)] || fullMapLit) {
-          punchGlow(sx, sy, 125, 0.68);
+    if (!isNightmare) {
+      if (activeFloor === 0) {
+        for (const lamp of this.map.streetLamps) {
+          if (lamp.broken || (!sectorPower[lamp.sector] && !fullMapLit)) continue;
+          const flick = 0.92 + 0.08 * Math.sin(this.realTime * 7 + lamp.flickerPhase);
+          punchGlow(lamp.x, lamp.y, lamp.radius * flick, 0.88);
+        }
+        for (const barrel of this.map.burningBarrels) {
+          const flick = 0.9 + 0.1 * Math.sin(this.realTime * 10 + barrel.phase);
+          punchGlow(barrel.x, barrel.y, barrel.radius * flick, 0.95);
+        }
+        for (const term of this.map.cameraTerminals) {
+          if (sectorPower[term.sector]) punchGlow(term.x, term.y, 115, 0.72);
+        }
+      } else {
+        for (const st of this.map.stairs) {
+          const sx = st.x + st.w * 0.5;
+          const sy = st.y + st.h * 0.5;
+          if (sectorPower[getSectorAt(sx, sy)] || fullMapLit) {
+            punchGlow(sx, sy, 125, 0.68);
+          }
         }
       }
-    }
 
-    for (const pz of this.map.puzzles) {
-      if (pz.floor === activeFloor) {
-        punchGlow(pz.x, pz.y, pz.solved ? 82 : 108, pz.solved ? 0.65 : 0.78);
+      for (const pz of this.map.puzzles) {
+        if (pz.floor === activeFloor) {
+          punchGlow(pz.x, pz.y, pz.solved ? 82 : 108, pz.solved ? 0.65 : 0.78);
+        }
       }
     }
 
@@ -10616,28 +10640,28 @@ export class PurgeGameEngine {
     this.ctx.drawImage(this.lightCanvas, 0, 0, this.viewW, this.viewH);
 
     // Warm sodium & fire reflection pools
-    if (!this.cctvOpen && activeFloor === 0 && !this.isMobileDevice) {
+    if (!isNightmare && !this.cctvOpen && activeFloor === 0 && !this.isMobileDevice) {
       for (const lamp of this.map.streetLamps) {
         if (lamp.broken || (!sectorPower[lamp.sector] && !fullMapLit)) continue;
-        const sx = lamp.x - camLeft;
-        const sy = lamp.y - camTop;
-        const r = lamp.radius * 0.78;
+        const sx = (lamp.x - camLeft) * this.cameraZoom;
+        const sy = (lamp.y - camTop) * this.cameraZoom;
+        const r = lamp.radius * 0.78 * this.cameraZoom;
         if (sx + r < 0 || sx - r > this.viewW || sy + r < 0 || sy - r > this.viewH) continue;
         this.ctx.drawImage(this.sodiumGlowSprite, sx - r, sy - r, r * 2, r * 2);
       }
       for (const barrel of this.map.burningBarrels) {
-        const sx = barrel.x - camLeft;
-        const sy = barrel.y - camTop;
-        const r = barrel.radius * 0.74;
+        const sx = (barrel.x - camLeft) * this.cameraZoom;
+        const sy = (barrel.y - camTop) * this.cameraZoom;
+        const r = barrel.radius * 0.74 * this.cameraZoom;
         if (sx + r < 0 || sx - r > this.viewW || sy + r < 0 || sy - r > this.viewH) continue;
         this.ctx.drawImage(this.fireGlowSprite, sx - r, sy - r, r * 2, r * 2);
       }
     }
 
     if (!this.cctvOpen && this.player.muzzleFlashTimer > 0) {
-      const sx = this.player.x - camLeft;
-      const sy = this.player.y - camTop;
-      const r = 115;
+      const sx = (this.player.x - camLeft) * this.cameraZoom;
+      const sy = (this.player.y - camTop) * this.cameraZoom;
+      const r = 115 * this.cameraZoom;
       this.ctx.drawImage(this.muzzleGlowSprite, sx - r, sy - r, r * 2, r * 2);
     }
   }
@@ -10772,8 +10796,8 @@ export class PurgeGameEngine {
   private renderWorldPrompt(ctx: CanvasRenderingContext2D, camLeft: number, camTop: number): void {
     const pr = this.activePrompt;
     if (!pr) return;
-    const sx = clamp(pr.worldX - camLeft, 120, this.viewW - 120);
-    const sy = clamp(pr.worldY - camTop - 18, 84, this.viewH - 120);
+    const sx = clamp((pr.worldX - camLeft) * this.cameraZoom, 120, this.viewW - 120);
+    const sy = clamp((pr.worldY - camTop) * this.cameraZoom - 18, 84, this.viewH - 120);
 
     const keyLabel = formatBindingLabel(this.globalConfig.keybinds.interact);
     ctx.save();
@@ -10840,10 +10864,10 @@ export class PurgeGameEngine {
     const worldDist = Math.hypot(dx, dy);
     if (worldDist < 95) return;
 
-    const px = this.player.x - camLeft;
-    const py = this.player.y - camTop;
+    const px = (this.player.x - camLeft) * this.cameraZoom;
+    const py = (this.player.y - camTop) * this.cameraZoom;
     const ang = Math.atan2(dy, dx);
-    const orbit = 62;
+    const orbit = Math.max(44, 62 * this.cameraZoom);
     const ax = px + Math.cos(ang) * orbit;
     const ay = py + Math.sin(ang) * orbit;
     const pulse = 0.65 + 0.35 * Math.sin(this.realTime * 5);

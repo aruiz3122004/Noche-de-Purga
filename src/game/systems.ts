@@ -1074,7 +1074,8 @@ export function updateSuperBoss(
   cb: SuperBossUpdateCallbacks,
   visionMult = 1
 ): void {
-  const speedMult = difficulty === 'pesadilla' ? 1.18 : difficulty === 'dificil' ? 1.1 : 1.03;
+  const speedMult = difficulty === 'pesadilla' ? 1.32 : difficulty === 'dificil' ? 1.03 : 0.70;
+  const isNightmare = difficulty === 'pesadilla';
 
   if (!boss.active) {
     const prev = boss.nextSpawnIn;
@@ -1153,6 +1154,14 @@ export function updateSuperBoss(
   // - Only El Chamán can shift floors spectrally to match player.floor!
   if (boss.kind !== 'chaman') {
     boss.floor = 0;
+  }
+  // PESADILLA: Super-boss always tracks the player's location relentlessly!
+  if (isNightmare && player.enemyBlindTimer <= 0) {
+    boss.alerted = true;
+    boss.lastKnownX = player.x;
+    boss.lastKnownY = player.y;
+    boss.chaseMemoryTimer = 999;
+    boss.recentlySawPlayerTimer = Math.max(boss.recentlySawPlayerTimer, 2);
   }
 
   const sameFloor = boss.floor === player.floor;

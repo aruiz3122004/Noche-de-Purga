@@ -1,5 +1,24 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { X } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Camera,
+  Car,
+  Crosshair,
+  Flag,
+  LocateFixed,
+  MapPin,
+  Minus,
+  Navigation,
+  Package,
+  Plus,
+  Puzzle,
+  Skull,
+  Sparkles,
+  Star,
+  Users,
+  X,
+  Zap,
+  ZapOff,
+} from 'lucide-react';
 import { getTacticalMapUrl } from '../game/tacticalMapAssets';
 import { LandmarkCategory, MinimapSnapshot, MissionStatus, SectorId } from '../game/types';
 import { BindingBadge } from './Keycap';
@@ -15,6 +34,21 @@ interface InteractiveMinimapProps {
   mapToggleBinding?: string;
 }
 
+type LayerFilter = 'all' | 'objectives' | 'power' | 'cameras' | 'danger' | 'loot';
+
+interface SelectedPoi {
+  id: string;
+  label: string;
+  x: number;
+  y: number;
+  floor?: number;
+  color: string;
+  kind: 'building' | 'objective' | 'puzzle' | 'escape' | 'breaker' | 'camera' | 'car' | 'boss' | 'companion' | 'drop' | 'waypoint';
+  meta?: string;
+}
+
+const SECTOR_ORDER: SectorId[] = ['NW', 'NE', 'SW', 'SE'];
+
 const SECTOR_NAMES: Record<SectorId, string> = {
   NW: 'Noroeste',
   NE: 'Noreste',
@@ -22,13 +56,10 @@ const SECTOR_NAMES: Record<SectorId, string> = {
   SE: 'Sureste',
 };
 
-const SECTOR_ORDER: SectorId[] = ['NW', 'NE', 'SW', 'SE'];
-
-function getSectorRect(sid: SectorId, W: number, H: number): { name: string; rx: number; ry: number; rw: number; rh: number } {
+function getSectorRect(sid: SectorId, W: number, H: number) {
   const hw = W / 2;
   const hh = H / 2;
   return {
-    name: SECTOR_NAMES[sid],
     rx: sid.endsWith('E') ? hw : 0,
     ry: sid.startsWith('S') ? hh : 0,
     rw: hw,
@@ -36,51 +67,16 @@ function getSectorRect(sid: SectorId, W: number, H: number): { name: string; rx:
   };
 }
 
-function getCardinalSpanish(dx: number, dy: number): string {
+function getCardinalShort(dx: number, dy: number): string {
   const deg = (Math.atan2(dy, dx) * 180) / Math.PI;
-  if (deg >= -22.5 && deg < 22.5) return 'Este';
-  if (deg >= 22.5 && deg < 67.5) return 'Sureste';
-  if (deg >= 67.5 && deg < 112.5) return 'Sur';
-  if (deg >= 112.5 && deg < 157.5) return 'Suroeste';
-  if (deg >= 157.5 || deg < -157.5) return 'Oeste';
-  if (deg >= -157.5 && deg < -112.5) return 'Noroeste';
-  if (deg >= -112.5 && deg < -67.5) return 'Norte';
-  return 'Noreste';
-}
-
-function getBuildingOutline(category: LandmarkCategory, hasSecondFloor: boolean): {
-  fill: string;
-  stroke: string;
-} {
-  switch (category) {
-    case 'hospital':
-    case 'entrance':
-      return { fill: 'rgba(185, 28, 28, 0.28)', stroke: '#f87171' };
-    case 'police':
-    case 'lab':
-    case 'office':
-      return { fill: 'rgba(37, 99, 235, 0.26)', stroke: '#60a5fa' };
-    case 'school':
-    case 'tower':
-    case 'locker_room':
-      return { fill: 'rgba(217, 119, 6, 0.28)', stroke: '#fbbf24' };
-    case 'church':
-    case 'altar':
-    case 'foundry':
-      return { fill: 'rgba(147, 51, 234, 0.26)', stroke: '#c084fc' };
-    case 'temple':
-    case 'warehouse':
-      return { fill: 'rgba(16, 185, 129, 0.26)', stroke: '#34d399' };
-    case 'cameras':
-    case 'power_plant':
-      return { fill: 'rgba(14, 165, 233, 0.34)', stroke: '#38bdf8' };
-    case 'cabin':
-      return { fill: 'rgba(180, 83, 9, 0.28)', stroke: '#f59e0b' };
-    default:
-      return hasSecondFloor
-        ? { fill: 'rgba(15, 23, 42, 0.36)', stroke: 'rgba(241, 245, 249, 0.45)' }
-        : { fill: 'rgba(15, 23, 42, 0.24)', stroke: 'rgba(203, 213, 225, 0.28)' };
-  }
+  if (deg >= -22.5 && deg < 22.5) return 'E';
+  if (deg >= 22.5 && deg < 67.5) return 'SE';
+  if (deg >= 67.5 && deg < 112.5) return 'S';
+  if (deg >= 112.5 && deg < 157.5) return 'SO';
+  if (deg >= 157.5 || deg < -157.5) return 'O';
+  if (deg >= -157.5 && deg < -112.5) return 'NO';
+  if (deg >= -112.5 && deg < -67.5) return 'N';
+  return 'NE';
 }
 
 function sectorOfPos(x: number, y: number, W: number, H: number): SectorId {
@@ -90,6 +86,105 @@ function sectorOfPos(x: number, y: number, W: number, H: number): SectorId {
   if (!south && east) return 'NE';
   if (south && !east) return 'SW';
   return 'SE';
+}
+
+function getBuildingColors(category: LandmarkCategory, hasSecondFloor: boolean): {
+  fill: string;
+  stroke: string;
+  badge: string;
+} {
+  switch (category) {
+    case 'hospital':
+    case 'entrance':
+      return { fill: 'rgba(185, 28, 28, 0.24)', stroke: '#f87171', badge: '#ef4444' };
+    case 'police':
+    case 'lab':
+    case 'office':
+      return { fill: 'rgba(37, 99, 235, 0.24)', stroke: '#60a5fa', badge: '#3b82f6' };
+    case 'school':
+    case 'tower':
+    case 'locker_room':
+      return { fill: 'rgba(217, 119, 6, 0.24)', stroke: '#fbbf24', badge: '#f59e0b' };
+    case 'church':
+    case 'altar':
+    case 'foundry':
+      return { fill: 'rgba(147, 51, 234, 0.24)', stroke: '#c084fc', badge: '#a855f7' };
+    case 'temple':
+    case 'warehouse':
+      return { fill: 'rgba(16, 185, 129, 0.24)', stroke: '#34d399', badge: '#10b981' };
+    case 'cameras':
+    case 'power_plant':
+      return { fill: 'rgba(14, 165, 233, 0.3)', stroke: '#38bdf8', badge: '#0ea5e9' };
+    case 'cabin':
+      return { fill: 'rgba(180, 83, 9, 0.24)', stroke: '#f59e0b', badge: '#d97706' };
+    default:
+      return hasSecondFloor
+        ? { fill: 'rgba(15, 23, 42, 0.32)', stroke: 'rgba(241,245,249,0.42)', badge: '#64748b' }
+        : { fill: 'rgba(15, 23, 42, 0.2)', stroke: 'rgba(203,213,225,0.25)', badge: '#475569' };
+  }
+}
+
+function getBuildingGlyph(category: LandmarkCategory): string {
+  switch (category) {
+    case 'hospital':
+      return 'H';
+    case 'police':
+      return 'P';
+    case 'school':
+      return 'E';
+    case 'church':
+    case 'altar':
+    case 'temple':
+      return '✝';
+    case 'cameras':
+      return '◉';
+    case 'power_plant':
+      return '⚡';
+    case 'lab':
+      return '⚗';
+    case 'pharmacy':
+      return '+';
+    case 'bank':
+      return '$';
+    case 'market':
+      return 'M';
+    case 'locker_room':
+    case 'office':
+    case 'warehouse':
+    case 'foundry':
+      return '■';
+    case 'entrance':
+      return '▲';
+    case 'tower':
+      return '◆';
+    case 'cabin':
+      return '⌂';
+    default:
+      return '';
+  }
+}
+
+function isMajorLandmark(category: LandmarkCategory, isCameraRoom: boolean): boolean {
+  return (
+    isCameraRoom ||
+    category === 'hospital' ||
+    category === 'police' ||
+    category === 'school' ||
+    category === 'church' ||
+    category === 'temple' ||
+    category === 'lab' ||
+    category === 'tower' ||
+    category === 'altar' ||
+    category === 'power_plant' ||
+    category === 'entrance' ||
+    category === 'locker_room' ||
+    category === 'market' ||
+    category === 'pharmacy' ||
+    category === 'bank' ||
+    category === 'warehouse' ||
+    category === 'foundry' ||
+    category === 'office'
+  );
 }
 
 export const InteractiveMinimap: React.FC<InteractiveMinimapProps> = React.memo(({
@@ -103,12 +198,29 @@ export const InteractiveMinimap: React.FC<InteractiveMinimapProps> = React.memo(
   mapToggleBinding = 'KeyM',
 }) => {
   const [selectedSector, setSelectedSector] = useState<SectorId | null>(null);
+  const [activeFilter, setActiveFilter] = useState<LayerFilter>('all');
+  const [selectedPoi, setSelectedPoi] = useState<SelectedPoi | null>(null);
+  const [waypoint, setWaypoint] = useState<{ x: number; y: number } | null>(null);
+
+  // Pan & Zoom state for the GTA/Fortnite-style interactive map
+  const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const dragRef = useRef<{ active: boolean; startX: number; startY: number; origX: number; origY: number; moved: boolean }>({
+    active: false,
+    startX: 0,
+    startY: 0,
+    origX: 0,
+    origY: 0,
+    moved: false,
+  });
+  const pinchDistRef = useRef<number | null>(null);
+  const svgRef = useRef<SVGSVGElement | null>(null);
   const compactCanvasRef = useRef<HTMLCanvasElement | null>(null);
+
   const isSelva = minimap.mapId === 'selva';
   const isFactoria = minimap.mapId === 'factoria';
   const W = minimap.width || 10000;
   const H = minimap.height || 7500;
-
   const mapBackdrop = getTacticalMapUrl(minimap.mapId);
 
   const activeSector: SectorId = selectedSector ?? minimap.playerSector;
@@ -117,15 +229,28 @@ export const InteractiveMinimap: React.FC<InteractiveMinimapProps> = React.memo(
     [missions]
   );
 
+  // Reset selected POI when closing
+  useEffect(() => {
+    if (!expanded) {
+      setSelectedPoi(null);
+    }
+  }, [expanded]);
+
+  const gpsTarget = useMemo(() => {
+    if (waypoint) {
+      return { x: waypoint.x, y: waypoint.y, label: 'Marca', isCustom: true };
+    }
+    if (activeMission) {
+      return { x: activeMission.x, y: activeMission.y, label: activeMission.shortLabel, isCustom: false };
+    }
+    return null;
+  }, [waypoint, activeMission]);
+
   const guidance = useMemo(() => {
     const px = minimap.playerX;
     const py = minimap.playerY;
     const currentBuilding = minimap.shelters.find(
-      (s) =>
-        px >= s.bounds.x &&
-        px <= s.bounds.x + s.bounds.w &&
-        py >= s.bounds.y &&
-        py <= s.bounds.y + s.bounds.h
+      (s) => px >= s.bounds.x && px <= s.bounds.x + s.bounds.w && py >= s.bounds.y && py <= s.bounds.y + s.bounds.h
     );
     const inParking =
       minimap.parkingRect !== null &&
@@ -135,155 +260,196 @@ export const InteractiveMinimap: React.FC<InteractiveMinimapProps> = React.memo(
       py <= minimap.parkingRect.y + minimap.parkingRect.h;
 
     const locationText = currentBuilding
-      ? `${currentBuilding.shortName} (${minimap.playerFloor === 1 ? 'P2' : 'PB'})`
+      ? currentBuilding.shortName
       : inParking
         ? 'Estacionamiento'
-        : `Sector ${minimap.playerSector} (${SECTOR_NAMES[minimap.playerSector]})`;
+        : `${minimap.playerSector}`;
 
-    if (!activeMission) {
-      return {
-        locationText,
-        direction: '',
-        distMeters: 0,
-        stepText: 'Busca la salida',
-      };
+    if (!gpsTarget) {
+      return { locationText, direction: '', distMeters: 0 };
     }
-
-    const dx = activeMission.x - px;
-    const dy = activeMission.y - py;
-    const distMeters = Math.max(1, Math.round(Math.hypot(dx, dy) / 18));
-    const direction = getCardinalSpanish(dx, dy);
-
+    const dx = gpsTarget.x - px;
+    const dy = gpsTarget.y - py;
     return {
       locationText,
-      direction,
-      distMeters,
-      stepText: `${activeMission.shortLabel} · hacia el ${direction} (${distMeters}m)`,
+      direction: getCardinalShort(dx, dy),
+      distMeters: Math.max(1, Math.round(Math.hypot(dx, dy) / 18)),
     };
-  }, [minimap, activeMission]);
+  }, [minimap, gpsTarget]);
 
-  const sectorInfo = useMemo(() => {
-    const s = activeSector;
-    const powered = minimap.sectorPower[s];
-    const shelters = minimap.shelters.filter((sh) => sh.sector === s);
-    const puzzlesHere = minimap.puzzles.filter((pz) => pz.sector === s);
-    const partsHere = minimap.escapeParts.filter((ep) => !ep.collected && ep.sector === s);
-    const hasCodeNote = minimap.codeNotePos?.sector === s;
-    const escapes = minimap.escapeRoutes.filter((e) => e.sector === s);
-    const tablets = minimap.powerUps.filter((p) => p.sector === s && p.kind === 'tablet_cctv').length;
-    const lights = minimap.powerUps.filter((p) => p.sector === s && p.kind === 'map_light').length;
-    const camsHere = minimap.cameras.filter((c) => c.sector === s).length;
-    const carsHere = minimap.cars.filter((c) => !c.broken && sectorOfPos(c.x, c.y, W, H) === s).length;
-    const chargingTabletHere = minimap.chargingOutlets.some((o) => o.sector === s && o.hasTablet);
-    const compsHere = minimap.companions.filter(
-      (c) => c.alive && sectorOfPos(c.x, c.y, W, H) === s
-    );
-    const bossHere =
-      minimap.superBoss && sectorOfPos(minimap.superBoss.x, minimap.superBoss.y, W, H) === s
-        ? minimap.superBoss
-        : null;
+  const showLayer = useCallback(
+    (layer: Exclude<LayerFilter, 'all'>) => activeFilter === 'all' || activeFilter === layer,
+    [activeFilter]
+  );
 
-    const entries: { label: string; emphasis?: 'danger' | 'bright' | 'dim' }[] = [];
-    if (bossHere) {
-      entries.push({ label: `${bossHere.name.toUpperCase()} AQUÍ`, emphasis: 'danger' });
+  // Compute current SVG viewBox from pan/zoom
+  const viewBox = useMemo(() => {
+    const vw = W / zoom;
+    const vh = H / zoom;
+    const maxPanX = Math.max(0, (W - vw) / 2);
+    const maxPanY = Math.max(0, (H - vh) / 2);
+    const cx = Math.max(vw / 2, Math.min(W - vw / 2, W / 2 + Math.max(-maxPanX, Math.min(maxPanX, pan.x))));
+    const cy = Math.max(vh / 2, Math.min(H - vh / 2, H / 2 + Math.max(-maxPanY, Math.min(maxPanY, pan.y))));
+    return { x: cx - vw / 2, y: cy - vh / 2, w: vw, h: vh };
+  }, [W, H, zoom, pan]);
+
+  const focusWorldPoint = useCallback(
+    (wx: number, wy: number, nextZoom = 2.0) => {
+      const z = Math.max(1, Math.min(3.5, nextZoom));
+      setZoom(z);
+      setPan({ x: wx - W / 2, y: wy - H / 2 });
+    },
+    [W, H]
+  );
+
+  const handleJumpSector = useCallback(
+    (sid: SectorId) => {
+      setSelectedSector(sid);
+      const r = getSectorRect(sid, W, H);
+      focusWorldPoint(r.rx + r.rw * 0.5, r.ry + r.rh * 0.5, 1.85);
+    },
+    [W, H, focusWorldPoint]
+  );
+
+  const handleCenterPlayer = useCallback(() => {
+    focusWorldPoint(minimap.playerX, minimap.playerY, Math.max(zoom, 1.9));
+  }, [focusWorldPoint, minimap.playerX, minimap.playerY, zoom]);
+
+  const handleResetView = useCallback(() => {
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+  }, []);
+
+  // Convert client pointer event to world coordinates inside SVG
+  const clientToWorld = useCallback(
+    (clientX: number, clientY: number) => {
+      const svg = svgRef.current;
+      if (!svg) return null;
+      const rect = svg.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return null;
+      // Handle preserveAspectRatio="xMidYMid meet"
+      const vbAspect = viewBox.w / viewBox.h;
+      const elAspect = rect.width / rect.height;
+      let renderW = rect.width;
+      let renderH = rect.height;
+      let offsetX = 0;
+      let offsetY = 0;
+      if (elAspect > vbAspect) {
+        renderW = rect.height * vbAspect;
+        offsetX = (rect.width - renderW) / 2;
+      } else {
+        renderH = rect.width / vbAspect;
+        offsetY = (rect.height - renderH) / 2;
+      }
+      const nx = (clientX - rect.left - offsetX) / renderW;
+      const ny = (clientY - rect.top - offsetY) / renderH;
+      if (nx < 0 || nx > 1 || ny < 0 || ny > 1) return null;
+      return {
+        x: Math.max(0, Math.min(W, viewBox.x + nx * viewBox.w)),
+        y: Math.max(0, Math.min(H, viewBox.y + ny * viewBox.h)),
+      };
+    },
+    [viewBox, W, H]
+  );
+
+  const handlePointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
+    dragRef.current = {
+      active: true,
+      startX: e.clientX,
+      startY: e.clientY,
+      origX: pan.x,
+      origY: pan.y,
+      moved: false,
+    };
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (!dragRef.current.active) return;
+    const dx = e.clientX - dragRef.current.startX;
+    const dy = e.clientY - dragRef.current.startY;
+    if (Math.hypot(dx, dy) > 6) {
+      dragRef.current.moved = true;
     }
-    if (minimap.parkingRect && s === 'SW') {
-      entries.push({ label: `Estacionamiento (${carsHere} autos)`, emphasis: 'bright' });
+    if (dragRef.current.moved && zoom > 1.01) {
+      const rect = svgRef.current?.getBoundingClientRect();
+      const scaleX = rect && rect.width > 0 ? viewBox.w / rect.width : 10;
+      const scaleY = rect && rect.height > 0 ? viewBox.h / rect.height : 10;
+      const scale = Math.max(scaleX, scaleY);
+      setPan({
+        x: dragRef.current.origX - dx * scale,
+        y: dragRef.current.origY - dy * scale,
+      });
     }
+  };
 
-    for (const sh of shelters) {
-      if (
-        sh.category === 'hospital' ||
-        sh.category === 'police' ||
-        sh.category === 'school' ||
-        sh.category === 'church' ||
-        sh.category === 'temple' ||
-        sh.category === 'lab' ||
-        sh.category === 'tower' ||
-        sh.category === 'altar' ||
-        sh.category === 'power_plant' ||
-        sh.category === 'entrance' ||
-        sh.category === 'warehouse' ||
-        sh.category === 'foundry' ||
-        sh.category === 'office' ||
-        sh.category === 'locker_room' ||
-        sh.isCameraRoom ||
-        sh.category === 'market' ||
-        sh.category === 'pharmacy' ||
-        sh.category === 'bank'
-      ) {
-        entries.push({
-          label: sh.shortName,
-          emphasis:
-            sh.isCameraRoom || sh.category === 'power_plant' || sh.category === 'locker_room'
-              ? 'bright'
-              : undefined,
-        });
+  const handlePointerUp = (e: React.PointerEvent<SVGSVGElement>) => {
+    const wasDrag = dragRef.current.moved;
+    dragRef.current.active = false;
+    if (!wasDrag) {
+      const pt = clientToWorld(e.clientX, e.clientY);
+      if (pt) {
+        // Set or clear custom GPS waypoint (GTA/Fortnite style!)
+        if (waypoint && Math.hypot(waypoint.x - pt.x, waypoint.y - pt.y) < 320 / zoom) {
+          setWaypoint(null);
+          setSelectedPoi(null);
+        } else {
+          setWaypoint(pt);
+          setSelectedSector(sectorOfPos(pt.x, pt.y, W, H));
+          setSelectedPoi({
+            id: 'custom_wp',
+            label: 'Marcador GPS',
+            x: pt.x,
+            y: pt.y,
+            color: '#facc15',
+            kind: 'waypoint',
+            meta: sectorOfPos(pt.x, pt.y, W, H),
+          });
+        }
       }
     }
+  };
 
-    for (const ep of partsHere) {
-      entries.push({ label: `Pieza: ${ep.label}`, emphasis: 'bright' });
+  const handleWheel = (e: React.WheelEvent<SVGSVGElement>) => {
+    e.preventDefault();
+    const factor = e.deltaY < 0 ? 1.22 : 0.82;
+    setZoom((z) => {
+      const next = Math.max(1, Math.min(3.5, z * factor));
+      if (next <= 1.02) setPan({ x: 0, y: 0 });
+      return next;
+    });
+  };
+
+  const handleTouchMove = (e: React.TouchEvent<SVGSVGElement>) => {
+    if (e.touches.length === 2) {
+      const d = Math.hypot(
+        e.touches[0].clientX - e.touches[1].clientX,
+        e.touches[0].clientY - e.touches[1].clientY
+      );
+      if (pinchDistRef.current !== null && d > 10) {
+        const ratio = d / pinchDistRef.current;
+        setZoom((z) => {
+          const next = Math.max(1, Math.min(3.5, z * ratio));
+          if (next <= 1.02) setPan({ x: 0, y: 0 });
+          return next;
+        });
+      }
+      pinchDistRef.current = d;
     }
+  };
 
-    for (const pz of puzzlesHere) {
-      entries.push({
-        label: pz.solved ? `${pz.shortLabel} ✓` : pz.shortLabel,
-        emphasis: pz.solved ? 'dim' : undefined,
-      });
-    }
+  const handleTouchEnd = () => {
+    pinchDistRef.current = null;
+  };
 
-    for (const st of minimap.stations.filter((x) => x.sector === s && x.kind === 'resource_stash')) {
-      entries.push({
-        label: st.done ? `${st.label} ✓` : st.label,
-        emphasis: st.done ? 'dim' : 'bright',
-      });
-    }
+  const selectPoiStop = (e: React.SyntheticEvent, poi: SelectedPoi) => {
+    e.stopPropagation();
+    setSelectedPoi(poi);
+    setSelectedSector(sectorOfPos(poi.x, poi.y, W, H));
+  };
 
-    if (camsHere > 0) entries.push({ label: `${camsHere} cámaras` });
-    if (chargingTabletHere) entries.push({ label: 'Tablet cargando', emphasis: 'bright' });
-
-    for (const comp of compsHere) {
-      entries.push({
-        label: comp.betrayed ? `${comp.name} (Traidor)` : comp.name,
-        emphasis: comp.betrayed ? 'danger' : undefined,
-      });
-    }
-
-    if (hasCodeNote) entries.push({ label: 'Nota PIN', emphasis: 'bright' });
-    if (tablets > 0) entries.push({ label: 'Tablet' });
-    if (lights > 0) entries.push({ label: 'Bengala' });
-    if (escapes.length > 0) {
-      entries.push({ label: escapes[0].name, emphasis: 'bright' });
-    }
-    if (minimap.secretEscape && minimap.secretEscape.sector === s) {
-      entries.push({ label: `★ ${minimap.secretEscape.name}`, emphasis: 'bright' });
-    }
-    const dropsHere = minimap.supplyDrops.filter((d) => d.sector === s).length;
-    if (dropsHere > 0) {
-      entries.push({ label: `Suministro aéreo (${dropsHere})`, emphasis: 'bright' });
-    }
-
-    const missionHere = activeMission && activeMission.sector === s ? activeMission : null;
-
-    return {
-      code: s,
-      name: SECTOR_NAMES[s],
-      powered,
-      entries,
-      missionHere,
-    };
-  }, [activeSector, minimap, activeMission, W, H]);
-
-  const escapeLegendLabel = isFactoria
-    ? 'Puerta de Entrada'
-    : isSelva
-      ? 'Bote del Río'
-      : 'Auto de Escape';
-
-  const bossLegendLabel = isFactoria ? 'Camioneta' : isSelva ? 'Chamán' : 'Gigante';
-
-  // Ultra-fast 2D canvas renderer for the always-visible compact corner radar (replaces 300+ SVG DOM nodes!)
+  // Ultra-fast 2D canvas renderer for the compact GTA-style corner radar
   useEffect(() => {
     if (expanded) return;
     const canvas = compactCanvasRef.current;
@@ -295,15 +461,14 @@ export const InteractiveMinimap: React.FC<InteractiveMinimapProps> = React.memo(
     const ch = canvas.height;
     const px = minimap.playerX;
     const py = minimap.playerY;
-    const vw = 3600;
-    const vh = 2700;
+    const vw = 3800;
+    const vh = 2850;
     const vx = Math.max(0, Math.min(W - vw, px - vw * 0.5));
     const vy = Math.max(0, Math.min(H - vh, py - vh * 0.5));
 
     ctx.fillStyle = '#06090e';
     ctx.fillRect(0, 0, cw, ch);
 
-    // 1. Blit pre-baked static tactical minimap base (1 drawImage call!)
     const staticBase = minimap.staticCanvas;
     if (staticBase && staticBase.width > 0 && staticBase.height > 0) {
       const sx = (vx / W) * staticBase.width;
@@ -316,7 +481,7 @@ export const InteractiveMinimap: React.FC<InteractiveMinimapProps> = React.memo(
     const toX = (wx: number) => ((wx - vx) / vw) * cw;
     const toY = (wy: number) => ((wy - vy) / vh) * ch;
 
-    // 2. Blackout sector tint
+    // Blackout sectors
     for (const sid of SECTOR_ORDER) {
       if (minimap.sectorPower[sid]) continue;
       const meta = getSectorRect(sid, W, H);
@@ -324,153 +489,49 @@ export const InteractiveMinimap: React.FC<InteractiveMinimapProps> = React.memo(
       ctx.fillRect(toX(meta.rx), toY(meta.ry), (meta.rw / vw) * cw, (meta.rh / vh) * ch);
     }
 
-    // 3. Stealable cars (Factoría)
-    for (const c of minimap.cars) {
-      const cx = toX(c.x);
-      const cy = toY(c.y);
-      if (cx < -10 || cx > cw + 10 || cy < -10 || cy > ch + 10) continue;
-      ctx.fillStyle = c.broken ? '#27272a' : c.hasKey ? '#22c55e' : '#eab308';
-      ctx.fillRect(cx - 5, cy - 3, 10, 6);
-    }
-
-    // 4. Stations
-    for (const st of minimap.stations) {
-      const cx = toX(st.x);
-      const cy = toY(st.y);
-      if (cx < -10 || cx > cw + 10 || cy < -10 || cy > ch + 10) continue;
-      const col = st.kind === 'power_plant' ? (st.done ? '#38bdf8' : '#dc2626') : st.done ? '#4ade80' : '#ffffff';
-      ctx.fillStyle = col;
-      ctx.fillRect(cx - 3.5, cy - 3.5, 7, 7);
-    }
-
-    // 5. Uncollected escape parts (white diamonds)
-    for (const ep of minimap.escapeParts) {
-      if (ep.collected) continue;
-      const cx = toX(ep.x);
-      const cy = toY(ep.y);
-      if (cx < -12 || cx > cw + 12 || cy < -12 || cy > ch + 12) continue;
-      ctx.fillStyle = '#ffffff';
-      ctx.strokeStyle = '#04060a';
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.moveTo(cx, cy - 5.5);
-      ctx.lineTo(cx + 5.5, cy);
-      ctx.lineTo(cx, cy + 5.5);
-      ctx.lineTo(cx - 5.5, cy);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
-    }
-
-    // 6. CCTV Cameras
-    for (const cam of minimap.cameras) {
-      const cx = toX(cam.x);
-      const cy = toY(cam.y);
-      if (cx < -8 || cx > cw + 8 || cy < -8 || cy > ch + 8) continue;
-      ctx.fillStyle = cam.powered ? '#38bdf8' : '#dc2626';
-      ctx.beginPath();
-      ctx.arc(cx, cy, 2.4, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    // 7. Breakers
-    for (const b of minimap.breakers) {
-      const cx = toX(b.x);
-      const cy = toY(b.y);
-      if (cx < -10 || cx > cw + 10 || cy < -10 || cy > ch + 10) continue;
-      ctx.fillStyle = b.powered ? '#fbbf24' : '#ef4444';
-      ctx.beginPath();
-      ctx.arc(cx, cy, 3.6, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    // 8. Puzzles
-    for (const pz of minimap.puzzles) {
-      const cx = toX(pz.x);
-      const cy = toY(pz.y);
-      if (cx < -10 || cx > cw + 10 || cy < -10 || cy > ch + 10) continue;
-      ctx.fillStyle = pz.solved ? '#4ade80' : '#c084fc';
-      ctx.beginPath();
-      ctx.moveTo(cx, cy - 4.5);
-      ctx.lineTo(cx + 4.5, cy);
-      ctx.lineTo(cx, cy + 4.5);
-      ctx.lineTo(cx - 4.5, cy);
-      ctx.closePath();
-      ctx.fill();
-    }
-
-    // 9. Escape routes & secret escape
-    for (const er of minimap.escapeRoutes) {
-      const cx = toX(er.x);
-      const cy = toY(er.y);
-      if (cx < -16 || cx > cw + 16 || cy < -16 || cy > ch + 16) continue;
-      ctx.fillStyle = er.ready ? 'rgba(34, 197, 94, 0.38)' : 'rgba(220, 38, 38, 0.28)';
-      ctx.strokeStyle = er.ready ? '#4ade80' : '#ffffff';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.arc(cx, cy, 7.5, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-    }
-    if (minimap.secretEscape) {
-      const cx = toX(minimap.secretEscape.x);
-      const cy = toY(minimap.secretEscape.y);
-      ctx.fillStyle = '#facc15';
-      ctx.beginPath();
-      ctx.arc(cx, cy, 6, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    // 10. Supply drops
-    for (const drop of minimap.supplyDrops) {
-      const cx = toX(drop.x);
-      const cy = toY(drop.y);
-      ctx.fillStyle = '#f59e0b';
-      ctx.fillRect(cx - 4, cy - 4, 8, 8);
-    }
-
-    // 11. Dashed route line to active objective + off-screen edge arrow
-    if (activeMission) {
-      const mx = toX(activeMission.x);
-      const my = toY(activeMission.y);
+    // GPS route line (custom waypoint or active objective)
+    if (gpsTarget) {
+      const mx = toX(gpsTarget.x);
+      const my = toY(gpsTarget.y);
       const ptx = toX(px);
       const pty = toY(py);
-      ctx.strokeStyle = 'rgba(56, 189, 248, 0.8)';
-      ctx.lineWidth = 1.6;
-      ctx.setLineDash([5, 4]);
+      ctx.strokeStyle = gpsTarget.isCustom ? 'rgba(250, 204, 21, 0.9)' : 'rgba(56, 189, 248, 0.85)';
+      ctx.lineWidth = 2.2;
+      ctx.setLineDash([6, 4]);
       ctx.beginPath();
       ctx.moveTo(ptx, pty);
       ctx.lineTo(mx, my);
       ctx.stroke();
       ctx.setLineDash([]);
 
-      const inside = mx >= 10 && mx <= cw - 10 && my >= 10 && my <= ch - 10;
+      const inside = mx >= 12 && mx <= cw - 12 && my >= 12 && my <= ch - 12;
       if (inside) {
-        ctx.strokeStyle = '#ffffff';
-        ctx.lineWidth = 1.5;
+        ctx.fillStyle = gpsTarget.isCustom ? '#facc15' : '#38bdf8';
+        ctx.strokeStyle = '#04060a';
+        ctx.lineWidth = 1.6;
         ctx.beginPath();
-        ctx.arc(mx, my, 9, 0, Math.PI * 2);
+        ctx.arc(mx, my, 5.5, 0, Math.PI * 2);
+        ctx.fill();
         ctx.stroke();
       } else {
         const ang = Math.atan2(my - ch * 0.5, mx - cw * 0.5);
-        const padX = cw * 0.43;
-        const padY = ch * 0.41;
-        const tx = Math.abs(Math.cos(ang)) > 0.001 ? padX / Math.abs(Math.cos(ang)) : 99999;
-        const ty = Math.abs(Math.sin(ang)) > 0.001 ? padY / Math.abs(Math.sin(ang)) : 99999;
-        const t = Math.min(tx, ty);
+        const t = Math.min(
+          Math.abs(Math.cos(ang)) > 0.001 ? (cw * 0.44) / Math.abs(Math.cos(ang)) : 99999,
+          Math.abs(Math.sin(ang)) > 0.001 ? (ch * 0.42) / Math.abs(Math.sin(ang)) : 99999
+        );
         const ax = cw * 0.5 + Math.cos(ang) * t;
         const ay = ch * 0.5 + Math.sin(ang) * t;
         ctx.save();
         ctx.translate(ax, ay);
         ctx.rotate(ang);
-        ctx.fillStyle = '#facc15';
+        ctx.fillStyle = gpsTarget.isCustom ? '#facc15' : '#38bdf8';
         ctx.strokeStyle = '#04060a';
         ctx.lineWidth = 1.5;
         ctx.beginPath();
-        ctx.moveTo(7, 0);
-        ctx.lineTo(-4, -4);
+        ctx.moveTo(7.5, 0);
+        ctx.lineTo(-4.5, -4.5);
         ctx.lineTo(-2, 0);
-        ctx.lineTo(-4, 4);
+        ctx.lineTo(-4.5, 4.5);
         ctx.closePath();
         ctx.fill();
         ctx.stroke();
@@ -478,7 +539,57 @@ export const InteractiveMinimap: React.FC<InteractiveMinimapProps> = React.memo(
       }
     }
 
-    // 12. Companions, revealed killers & super-boss
+    // Minimal crisp icon blips (no text clutter)
+    for (const c of minimap.cars) {
+      if (c.broken) continue;
+      ctx.fillStyle = c.hasKey ? '#22c55e' : '#eab308';
+      ctx.fillRect(toX(c.x) - 4.5, toY(c.y) - 2.8, 9, 5.6);
+    }
+    for (const ep of minimap.escapeParts) {
+      if (ep.collected) continue;
+      const cx = toX(ep.x);
+      const cy = toY(ep.y);
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = '#04060a';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - 5);
+      ctx.lineTo(cx + 5, cy);
+      ctx.lineTo(cx, cy + 5);
+      ctx.lineTo(cx - 5, cy);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+    for (const er of minimap.escapeRoutes) {
+      const cx = toX(er.x);
+      const cy = toY(er.y);
+      ctx.fillStyle = er.ready ? '#22c55e' : '#94a3b8';
+      ctx.strokeStyle = '#04060a';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+    for (const pz of minimap.puzzles) {
+      ctx.fillStyle = pz.solved ? '#4ade80' : '#c084fc';
+      const cx = toX(pz.x);
+      const cy = toY(pz.y);
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - 4);
+      ctx.lineTo(cx + 4, cy);
+      ctx.lineTo(cx, cy + 4);
+      ctx.lineTo(cx - 4, cy);
+      ctx.closePath();
+      ctx.fill();
+    }
+    for (const b of minimap.breakers) {
+      ctx.fillStyle = b.powered ? '#fbbf24' : '#ef4444';
+      ctx.beginPath();
+      ctx.arc(toX(b.x), toY(b.y), 3.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
     for (const c of minimap.companions) {
       if (!c.alive) continue;
       ctx.fillStyle = c.betrayed ? '#dc2626' : '#34d399';
@@ -489,7 +600,7 @@ export const InteractiveMinimap: React.FC<InteractiveMinimapProps> = React.memo(
     for (const k of minimap.revealedKillers) {
       ctx.fillStyle = k.chasing ? '#ff3b30' : '#ef4444';
       ctx.beginPath();
-      ctx.arc(toX(k.x), toY(k.y), 3.5, 0, Math.PI * 2);
+      ctx.arc(toX(k.x), toY(k.y), 3.8, 0, Math.PI * 2);
       ctx.fill();
     }
     if (minimap.superBoss) {
@@ -508,7 +619,7 @@ export const InteractiveMinimap: React.FC<InteractiveMinimapProps> = React.memo(
       ctx.stroke();
     }
 
-    // 13. Player "TÚ" beacon + directional cone
+    // Player cone + crisp GTA-style white/cyan arrow
     const ptx = toX(px);
     const pty = toY(py);
     ctx.save();
@@ -518,846 +629,70 @@ export const InteractiveMinimap: React.FC<InteractiveMinimapProps> = React.memo(
     ctx.fillStyle = 'rgba(56, 189, 248, 0.25)';
     ctx.beginPath();
     ctx.moveTo(0, 0);
-    ctx.arc(0, 0, 22, -0.42, 0.42);
+    ctx.arc(0, 0, 26, -0.45, 0.45);
     ctx.closePath();
     ctx.fill();
-    ctx.restore();
-
-    ctx.fillStyle = 'rgba(56, 189, 248, 0.25)';
-    ctx.strokeStyle = '#38bdf8';
-    ctx.lineWidth = 1.6;
-    ctx.beginPath();
-    ctx.arc(0, 0, 9.5, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-
-    ctx.save();
-    ctx.rotate(minimap.playerFacing);
     ctx.fillStyle = '#ffffff';
     ctx.strokeStyle = '#04060a';
-    ctx.lineWidth = 1.5;
+    ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.moveTo(7, 0);
-    ctx.lineTo(-4.5, -4);
-    ctx.lineTo(-2.2, 0);
-    ctx.lineTo(-4.5, 4);
+    ctx.moveTo(8, 0);
+    ctx.lineTo(-5, -4.8);
+    ctx.lineTo(-2.5, 0);
+    ctx.lineTo(-5, 4.8);
     ctx.closePath();
     ctx.fill();
     ctx.stroke();
     ctx.restore();
-
-    ctx.font = '800 10px "Barlow Condensed", sans-serif';
-    ctx.textAlign = 'center';
-    ctx.strokeStyle = '#04060a';
-    ctx.lineWidth = 3;
-    ctx.strokeText('TÚ', 0, -12);
-    ctx.fillStyle = '#ffffff';
-    ctx.fillText('TÚ', 0, -12);
     ctx.restore();
 
-    // 14. North compass badge
-    ctx.fillStyle = 'rgba(4,6,10,0.72)';
+    // Subtle North pill
+    ctx.fillStyle = 'rgba(4,6,10,0.78)';
     ctx.strokeStyle = 'rgba(255,255,255,0.45)';
     ctx.lineWidth = 1.2;
     ctx.beginPath();
-    ctx.arc(cw - 14, 15, 9, 0, Math.PI * 2);
+    ctx.arc(cw - 15, 15, 9, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
     ctx.fillStyle = '#ffffff';
     ctx.font = '700 9px "Cinzel", Georgia, serif';
     ctx.textAlign = 'center';
-    ctx.fillText('N', cw - 14, 18);
+    ctx.fillText('N', cw - 15, 18);
 
     if (minimap.radarJammed) {
-      ctx.fillStyle = 'rgba(220, 38, 38, 0.18)';
+      ctx.fillStyle = 'rgba(220, 38, 38, 0.2)';
       ctx.fillRect(0, 0, cw, ch);
-      ctx.font = '700 10px "JetBrains Mono", monospace';
-      ctx.fillStyle = '#fca5a5';
-      ctx.fillText('INTERFERENCIA DE RADAR', cw * 0.5, 22);
     }
-  }, [expanded, minimap, activeMission, W, H]);
+  }, [expanded, minimap, gpsTarget, W, H]);
 
-  const renderMapSvg = (isLarge: boolean) => {
-    const px = minimap.playerX;
-    const py = minimap.playerY;
-    const deg = (minimap.playerFacing * 180) / Math.PI;
+  // Scale icon sizes inversely with zoom so blips stay crisp & readable when zoomed in
+  const invZ = 1 / Math.pow(zoom, 0.65);
 
-    // Compact corner radar zooms onto a crisp 3600x2700 window centered on the player so the player
-    // IMMEDIATELY understands where they are, which buildings surround them, and which way to go!
-    const vw = isLarge ? W : 3600;
-    const vh = isLarge ? H : 2700;
-    const vx = isLarge ? 0 : Math.max(0, Math.min(W - vw, px - vw * 0.5));
-    const vy = isLarge ? 0 : Math.max(0, Math.min(H - vh, py - vh * 0.5));
-    const kScale = isLarge ? 1 : 0.42;
+  const selectedPoiDistance = useMemo(() => {
+    if (!selectedPoi) return null;
+    const dx = selectedPoi.x - minimap.playerX;
+    const dy = selectedPoi.y - minimap.playerY;
+    return {
+      m: Math.max(1, Math.round(Math.hypot(dx, dy) / 18)),
+      dir: getCardinalShort(dx, dy),
+    };
+  }, [selectedPoi, minimap.playerX, minimap.playerY]);
 
-    // Edge pointer for off-screen objective on compact zoomed radar
-    let edgeObjArrow: { x: number; y: number; deg: number } | null = null;
-    if (!isLarge && activeMission) {
-      const inside =
-        activeMission.x >= vx + 120 &&
-        activeMission.x <= vx + vw - 120 &&
-        activeMission.y >= vy + 120 &&
-        activeMission.y <= vy + vh - 120;
-      if (!inside) {
-        const cx = vx + vw * 0.5;
-        const cy = vy + vh * 0.5;
-        const dx = activeMission.x - cx;
-        const dy = activeMission.y - cy;
-        const ang = Math.atan2(dy, dx);
-        const padX = vw * 0.43;
-        const padY = vh * 0.41;
-        const tx = Math.abs(Math.cos(ang)) > 0.001 ? padX / Math.abs(Math.cos(ang)) : 99999;
-        const ty = Math.abs(Math.sin(ang)) > 0.001 ? padY / Math.abs(Math.sin(ang)) : 99999;
-        const t = Math.min(tx, ty);
-        edgeObjArrow = {
-          x: cx + Math.cos(ang) * t,
-          y: cy + Math.sin(ang) * t,
-          deg: (ang * 180) / Math.PI,
-        };
-      }
-    }
+  const mapTitle = isFactoria ? 'Factoría' : isSelva ? 'Selva' : 'Vecindario';
+  const poweredCount = SECTOR_ORDER.filter((s) => minimap.sectorPower[s]).length;
 
-    return (
-      <svg
-        viewBox={`${vx} ${vy} ${vw} ${vh}`}
-        className="w-full h-full block select-none"
-        preserveAspectRatio={isLarge ? 'xMidYMid meet' : 'xMidYMid slice'}
-      >
-        {/* High-detail AI-generated tactical terrain backdrop */}
-        <rect x={0} y={0} width={W} height={H} fill="#070a0f" />
-        <image
-          href={mapBackdrop}
-          x={0}
-          y={0}
-          width={W}
-          height={H}
-          preserveAspectRatio="none"
-          opacity={isLarge ? 0.84 : 0.9}
-        />
-        {/* Subtle dark contrast glaze so tactical icons & labels pop cleanly */}
-        <rect
-          x={0}
-          y={0}
-          width={W}
-          height={H}
-          fill={isLarge ? 'rgba(6, 9, 14, 0.34)' : 'rgba(6, 9, 14, 0.24)'}
-        />
-
-        {/* Eastern River highlight in La Selva */}
-        {minimap.riverRect && (
-          <g>
-            <rect
-              x={minimap.riverRect.x}
-              y={minimap.riverRect.y}
-              width={minimap.riverRect.w}
-              height={minimap.riverRect.h}
-              fill="rgba(14, 116, 144, 0.35)"
-            />
-            <line
-              x1={minimap.riverRect.x}
-              y1={0}
-              x2={minimap.riverRect.x}
-              y2={H}
-              stroke="#38bdf8"
-              strokeWidth={24 * kScale}
-              strokeOpacity={0.75}
-            />
-            {isLarge && (
-              <text
-                x={minimap.riverRect.x + minimap.riverRect.w * 0.5}
-                y={H * 0.5}
-                textAnchor="middle"
-                fill="#e0f2fe"
-                stroke="#04070c"
-                strokeWidth={26}
-                paintOrder="stroke"
-                fontFamily="Cinzel, Georgia, serif"
-                fontWeight="700"
-                fontSize="175"
-                letterSpacing="26"
-                transform={`rotate(-90 ${minimap.riverRect.x + minimap.riverRect.w * 0.5} ${H * 0.5})`}
-              >
-                RÍO
-              </text>
-            )}
-          </g>
-        )}
-
-        {/* Estacionamiento Zone (La Factoría SW) */}
-        {minimap.parkingRect && (
-          <g>
-            <rect
-              x={minimap.parkingRect.x}
-              y={minimap.parkingRect.y}
-              width={minimap.parkingRect.w}
-              height={minimap.parkingRect.h}
-              rx={26}
-              fill="rgba(250, 204, 21, 0.14)"
-              stroke="#facc15"
-              strokeWidth={24 * kScale}
-              strokeDasharray={`${70 * kScale} ${40 * kScale}`}
-            />
-            <text
-              x={minimap.parkingRect.x + minimap.parkingRect.w * 0.5}
-              y={minimap.parkingRect.y + 150}
-              textAnchor="middle"
-              fill="#fef08a"
-              stroke="#05070b"
-              strokeWidth={isLarge ? 26 : 16}
-              paintOrder="stroke"
-              fontFamily="Barlow Condensed, sans-serif"
-              fontWeight="700"
-              fontSize={isLarge ? 132 : 92}
-              letterSpacing="6"
-            >
-              ESTACIONAMIENTO
-            </text>
-          </g>
-        )}
-
-        {/* 4 Sector Quadrants (blackout tint + interactive selection in expanded view) */}
-        {SECTOR_ORDER.map((sid) => {
-          const meta = getSectorRect(sid, W, H);
-          const powered = minimap.sectorPower[sid];
-          const isSelected = isLarge && activeSector === sid;
-
-          return (
-            <g
-              key={sid}
-              onClick={
-                isLarge
-                  ? (e) => {
-                      e.stopPropagation();
-                      setSelectedSector(sid);
-                    }
-                  : undefined
-              }
-              onMouseEnter={isLarge ? () => setSelectedSector(sid) : undefined}
-              className={isLarge ? 'cursor-pointer' : undefined}
-            >
-              <rect
-                x={meta.rx}
-                y={meta.ry}
-                width={meta.rw}
-                height={meta.rh}
-                fill={
-                  !powered
-                    ? 'rgba(127, 29, 29, 0.28)'
-                    : isSelected
-                      ? 'rgba(255, 255, 255, 0.06)'
-                      : 'transparent'
-                }
-                stroke={isSelected ? '#ffffff' : 'rgba(255,255,255,0.12)'}
-                strokeWidth={isSelected ? 34 : 12 * kScale}
-              />
-              {isLarge && (
-                <>
-                  <text
-                    x={meta.rx + (sid.endsWith('W') ? 180 : meta.rw - 180)}
-                    y={meta.ry + (sid.startsWith('N') ? 290 : meta.rh - 140)}
-                    textAnchor={sid.endsWith('W') ? 'start' : 'end'}
-                    fill={!powered ? '#f87171' : isSelected ? '#ffffff' : 'rgba(255,255,255,0.75)'}
-                    stroke="#04060a"
-                    strokeWidth={32}
-                    paintOrder="stroke"
-                    fontFamily="Cinzel, Georgia, serif"
-                    fontWeight="700"
-                    fontSize={220}
-                    letterSpacing="12"
-                  >
-                    {sid}
-                  </text>
-                  <text
-                    x={meta.rx + (sid.endsWith('W') ? 180 : meta.rw - 180)}
-                    y={meta.ry + (sid.startsWith('N') ? 430 : meta.rh - 340)}
-                    textAnchor={sid.endsWith('W') ? 'start' : 'end'}
-                    fill={!powered ? '#fca5a5' : 'rgba(255,255,255,0.82)'}
-                    stroke="#04060a"
-                    strokeWidth={24}
-                    paintOrder="stroke"
-                    fontFamily="Barlow Condensed, sans-serif"
-                    fontWeight="700"
-                    fontSize="190"
-                  >
-                    {meta.name.toUpperCase()} {!powered ? '· SIN LUZ' : ''}
-                  </text>
-                </>
-              )}
-            </g>
-          );
-        })}
-
-        {/* Crisp Road Overlays aligned with actual walkable streets */}
-        {minimap.roads.map((r, i) => (
-          <rect
-            key={i}
-            x={r.x}
-            y={r.y}
-            width={r.w}
-            height={r.h}
-            fill={isSelva ? 'rgba(120, 90, 56, 0.25)' : 'rgba(148, 163, 184, 0.16)'}
-            stroke={isFactoria ? 'rgba(250, 204, 21, 0.22)' : 'rgba(255, 255, 255, 0.12)'}
-            strokeWidth={8 * kScale}
-          />
-        ))}
-
-        {/* Building Footprints & High-Contrast Labels */}
-        {minimap.shelters.map((s) => {
-          const style = getBuildingOutline(s.category, s.hasSecondFloor);
-          const isMajor =
-            s.category === 'hospital' ||
-            s.category === 'police' ||
-            s.category === 'school' ||
-            s.category === 'church' ||
-            s.category === 'temple' ||
-            s.category === 'lab' ||
-            s.category === 'tower' ||
-            s.category === 'altar' ||
-            s.category === 'power_plant' ||
-            s.category === 'entrance' ||
-            s.category === 'locker_room' ||
-            s.isCameraRoom;
-          return (
-            <g key={s.id}>
-              <rect
-                x={s.bounds.x}
-                y={s.bounds.y}
-                width={s.bounds.w}
-                height={s.bounds.h}
-                rx={18}
-                fill={style.fill}
-                stroke={style.stroke}
-                strokeWidth={(isMajor ? 26 : 14) * kScale}
-              />
-              <text
-                x={s.bounds.x + s.bounds.w / 2}
-                y={s.bounds.y + s.bounds.h - (isLarge ? 34 : 22)}
-                textAnchor="middle"
-                fill="#ffffff"
-                stroke="#04060a"
-                strokeWidth={isLarge ? 26 : 16}
-                paintOrder="stroke"
-                fontFamily="Barlow Condensed, sans-serif"
-                fontWeight="700"
-                fontSize={isLarge ? (isMajor ? 170 : 132) : isMajor ? 84 : 68}
-              >
-                {s.shortName}
-              </text>
-            </g>
-          );
-        })}
-
-        {/* La Factoría Ventilation Duct Network */}
-        {minimap.ventTunnels.map((vt, idx) => {
-          if (vt.points.length < 2) return null;
-          const p0 = vt.points[0];
-          const p1 = vt.points[vt.points.length - 1];
-          return (
-            <line
-              key={`vt-${idx}`}
-              x1={p0.x}
-              y1={p0.y}
-              x2={p1.x}
-              y2={p1.y}
-              stroke="#38bdf8"
-              strokeOpacity={0.75}
-              strokeWidth={28 * kScale}
-              strokeDasharray={`${80 * kScale} ${50 * kScale}`}
-            />
-          );
-        })}
-
-        {/* Stealable Cars (La Factoría) */}
-        {minimap.cars.map((c) => (
-          <g key={c.id} transform={`translate(${c.x}, ${c.y})`}>
-            <rect
-              x={-84 * kScale}
-              y={-52 * kScale}
-              width={168 * kScale}
-              height={104 * kScale}
-              rx={20 * kScale}
-              fill={c.broken ? '#27272a' : c.hasKey ? '#22c55e' : '#eab308'}
-              stroke="#04060a"
-              strokeWidth={18 * kScale}
-            />
-            {isLarge && !c.broken && (
-              <text
-                y={-72}
-                textAnchor="middle"
-                fill={c.hasKey ? '#86efac' : '#fef08a'}
-                stroke="#04060a"
-                strokeWidth={18}
-                paintOrder="stroke"
-                fontFamily="JetBrains Mono, monospace"
-                fontWeight="700"
-                fontSize="82"
-              >
-                {c.occupied ? 'AUTO' : c.hasKey ? 'LLAVE' : 'AUTO'}
-              </text>
-            )}
-          </g>
-        ))}
-
-        {/* Facility Stations (Power Plant & Resource Stashes) */}
-        {minimap.stations.map((st) => {
-          const color =
-            st.kind === 'power_plant'
-              ? st.done
-                ? '#38bdf8'
-                : '#dc2626'
-              : st.done
-                ? '#4ade80'
-                : '#ffffff';
-          return (
-            <g key={st.id} transform={`translate(${st.x}, ${st.y})`}>
-              <rect
-                x={-84 * kScale}
-                y={-84 * kScale}
-                width={168 * kScale}
-                height={168 * kScale}
-                rx={20 * kScale}
-                fill="rgba(10,12,18,0.85)"
-                stroke={color}
-                strokeWidth={24 * kScale}
-              />
-              <circle r={34 * kScale} fill={color} />
-            </g>
-          );
-        })}
-
-        {/* Uncollected Escape Parts */}
-        {minimap.escapeParts
-          .filter((ep) => !ep.collected)
-          .map((ep) => (
-            <g key={ep.id} transform={`translate(${ep.x}, ${ep.y})`}>
-              <polygon
-                points={`0,${-140 * kScale} ${140 * kScale},0 0,${140 * kScale} ${-140 * kScale},0`}
-                fill="rgba(255, 255, 255, 0.28)"
-                stroke="#ffffff"
-                strokeWidth={24 * kScale}
-              />
-              <circle r={46 * kScale} fill="#ffffff" />
-              <text
-                y={-166 * kScale}
-                textAnchor="middle"
-                fill="#ffffff"
-                stroke="#04060a"
-                strokeWidth={isLarge ? 24 : 14}
-                paintOrder="stroke"
-                fontFamily="Barlow Condensed, sans-serif"
-                fontWeight="700"
-                fontSize={isLarge ? 118 : 82}
-              >
-                {ep.label}
-              </text>
-            </g>
-          ))}
-
-        {/* CCTV Cameras */}
-        {minimap.cameras.map((cam) => (
-          <g key={cam.id} transform={`translate(${cam.x}, ${cam.y})`}>
-            <circle
-              r={54 * kScale}
-              fill={cam.powered ? 'rgba(56, 189, 248, 0.3)' : 'rgba(220, 38, 38, 0.32)'}
-              stroke={cam.powered ? '#38bdf8' : '#dc2626'}
-              strokeWidth={16 * kScale}
-            />
-            <circle r={24 * kScale} fill={cam.powered ? '#e0f2fe' : '#fca5a5'} />
-          </g>
-        ))}
-
-        {/* Charging Outlets (Tablet plugged in) */}
-        {minimap.chargingOutlets.map((o) =>
-          o.hasTablet ? (
-            <g key={o.id} transform={`translate(${o.x}, ${o.y})`}>
-              <circle
-                r={140 * kScale}
-                fill="rgba(34, 211, 238, 0.34)"
-                stroke="#22d3ee"
-                strokeWidth={24 * kScale}
-              />
-              <rect
-                x={-44 * kScale}
-                y={-30 * kScale}
-                width={88 * kScale}
-                height={60 * kScale}
-                rx={10 * kScale}
-                fill="#ffffff"
-                stroke="#083344"
-                strokeWidth={12 * kScale}
-              />
-            </g>
-          ) : null
-        )}
-
-        {/* Power Breakers */}
-        {minimap.breakers.map((b) => (
-          <g key={b.id} transform={`translate(${b.x}, ${b.y})`}>
-            <circle
-              r={92 * kScale}
-              fill={b.powered ? 'rgba(15, 23, 42, 0.72)' : 'rgba(220, 38, 38, 0.45)'}
-              stroke={b.powered ? '#f59e0b' : '#dc2626'}
-              strokeWidth={20 * kScale}
-            />
-            <polygon
-              points={`${14 * kScale},${-52 * kScale} ${-36 * kScale},${10 * kScale} ${2 * kScale},${10 * kScale} ${-16 * kScale},${54 * kScale} ${36 * kScale},${-10 * kScale} ${-2 * kScale},${-10 * kScale}`}
-              fill={b.powered ? '#fbbf24' : '#fca5a5'}
-            />
-          </g>
-        ))}
-
-        {/* Power-ups */}
-        {minimap.powerUps.map((p, idx) => (
-          <g key={`${p.kind}-${idx}`} transform={`translate(${p.x}, ${p.y})`}>
-            <circle
-              r={82 * kScale}
-              fill="rgba(15, 23, 42, 0.65)"
-              stroke={p.kind === 'tablet_cctv' ? '#38bdf8' : '#facc15'}
-              strokeWidth={18 * kScale}
-            />
-            {p.kind === 'tablet_cctv' ? (
-              <rect x={-32 * kScale} y={-22 * kScale} width={64 * kScale} height={44 * kScale} rx={8 * kScale} fill="#ffffff" />
-            ) : (
-              <circle r={32 * kScale} fill="#facc15" />
-            )}
-          </g>
-        ))}
-
-        {/* Interactive Puzzle Nodes */}
-        {minimap.puzzles.map((pz, idx) => (
-          <g key={pz.id} transform={`translate(${pz.x}, ${pz.y})`}>
-            <polygon
-              points={`0,${-120 * kScale} ${120 * kScale},0 0,${120 * kScale} ${-120 * kScale},0`}
-              fill={pz.solved ? 'rgba(34, 197, 94, 0.32)' : 'rgba(168, 85, 247, 0.42)'}
-              stroke={pz.solved ? '#4ade80' : '#c084fc'}
-              strokeWidth={22 * kScale}
-            />
-            <circle r={38 * kScale} fill={pz.solved ? '#86efac' : '#ffffff'} />
-            {isLarge && (
-              <text
-                y={-148}
-                textAnchor="middle"
-                fill="#ffffff"
-                stroke="#04060a"
-                strokeWidth={22}
-                paintOrder="stroke"
-                fontFamily="JetBrains Mono, monospace"
-                fontWeight="700"
-                fontSize="102"
-              >
-                P{idx + 1}·{pz.floor === 1 ? 'P2' : 'PB'}
-              </text>
-            )}
-          </g>
-        ))}
-
-        {/* Dynamic Code Note Pin */}
-        {minimap.codeNotePos && (
-          <g transform={`translate(${minimap.codeNotePos.x}, ${minimap.codeNotePos.y})`}>
-            <circle r={98 * kScale} fill="rgba(15,23,42,0.75)" stroke="#ffffff" strokeWidth={20 * kScale} />
-            <rect x={-32 * kScale} y={-40 * kScale} width={64 * kScale} height={80 * kScale} rx={6 * kScale} fill="#ffffff" />
-          </g>
-        )}
-
-        {/* Escape Point (Car / Boat / Entrance Gate) */}
-        {minimap.escapeRoutes.map((er) => (
-          <g key={er.id} transform={`translate(${er.x}, ${er.y})`}>
-            <circle
-              r={180 * kScale}
-              fill={er.ready ? 'rgba(34, 197, 94, 0.38)' : 'rgba(220, 38, 38, 0.28)'}
-              stroke={er.ready ? '#4ade80' : '#ffffff'}
-              strokeWidth={28 * kScale}
-            />
-            <polygon
-              points={`0,${-78 * kScale} ${68 * kScale},${50 * kScale} ${-68 * kScale},${50 * kScale}`}
-              fill={er.ready ? '#4ade80' : '#ffffff'}
-            />
-            <text
-              x={er.x < 1200 ? -120 * kScale : er.x > W - 1200 ? 120 * kScale : 0}
-              y={-212 * kScale}
-              textAnchor={er.x < 1200 ? 'start' : er.x > W - 1200 ? 'end' : 'middle'}
-              fill={er.ready ? '#86efac' : '#ffffff'}
-              stroke="#04060a"
-              strokeWidth={isLarge ? 26 : 16}
-              paintOrder="stroke"
-              fontFamily="Cinzel, Georgia, serif"
-              fontWeight="700"
-              fontSize={isLarge ? 128 : 86}
-            >
-              {er.name.toUpperCase()}
-            </text>
-          </g>
-        ))}
-
-        {/* Revealed Secret Second Ending Escape (ONLY visible after solving all 5 puzzles!) */}
-        {minimap.secretEscape && (
-          <g transform={`translate(${minimap.secretEscape.x}, ${minimap.secretEscape.y})`}>
-            <circle
-              r={220 * kScale}
-              fill="rgba(250, 204, 21, 0.34)"
-              stroke="#facc15"
-              strokeWidth={32 * kScale}
-              className="animate-pulse"
-            />
-            <polygon
-              points={`0,${-110 * kScale} ${110 * kScale},0 0,${110 * kScale} ${-110 * kScale},0`}
-              fill="#facc15"
-              stroke="#04060a"
-              strokeWidth={22 * kScale}
-            />
-            <text
-              y={-230 * kScale}
-              textAnchor="middle"
-              fill="#fef08a"
-              stroke="#04060a"
-              strokeWidth={isLarge ? 28 : 16}
-              paintOrder="stroke"
-              fontFamily="Cinzel, Georgia, serif"
-              fontWeight="700"
-              fontSize={isLarge ? 132 : 88}
-            >
-              ★ {minimap.secretEscape.name.toUpperCase()}
-            </text>
-          </g>
-        )}
-
-        {/* Active Supply Drop Flare Beacons */}
-        {minimap.supplyDrops.map((drop) => (
-          <g key={drop.id} transform={`translate(${drop.x}, ${drop.y})`}>
-            <circle
-              r={155 * kScale}
-              fill="rgba(245, 158, 11, 0.34)"
-              stroke="#f59e0b"
-              strokeWidth={24 * kScale}
-              className="animate-pulse"
-            />
-            <rect
-              x={-58 * kScale}
-              y={-58 * kScale}
-              width={116 * kScale}
-              height={116 * kScale}
-              rx={14 * kScale}
-              fill="#f59e0b"
-              stroke="#04060a"
-              strokeWidth={18 * kScale}
-            />
-            {isLarge && (
-              <text
-                y={-180}
-                textAnchor="middle"
-                fill="#fde68a"
-                stroke="#04060a"
-                strokeWidth={22}
-                paintOrder="stroke"
-                fontFamily="Barlow Condensed, sans-serif"
-                fontWeight="700"
-                fontSize="110"
-              >
-                SUMINISTRO
-              </text>
-            )}
-          </g>
-        ))}
-
-        {/* Bright Dashed Route Line from Player to Active Objective */}
-        {activeMission && (
-          <g>
-            <line
-              x1={px}
-              y1={py}
-              x2={activeMission.x}
-              y2={activeMission.y}
-              stroke="#38bdf8"
-              strokeOpacity={0.8}
-              strokeWidth={24 * kScale}
-              strokeDasharray={`${95 * kScale} ${65 * kScale}`}
-            />
-            <circle
-              cx={activeMission.x}
-              cy={activeMission.y}
-              r={260 * kScale}
-              fill="none"
-              stroke="#ffffff"
-              strokeWidth={26 * kScale}
-              strokeDasharray={`${72 * kScale} ${48 * kScale}`}
-            />
-          </g>
-        )}
-
-        {/* Companions */}
-        {minimap.companions
-          .filter((c) => c.alive)
-          .map((c) => (
-            <g key={c.id} transform={`translate(${c.x}, ${c.y})`}>
-              <circle
-                r={104 * kScale}
-                fill={c.betrayed ? 'rgba(220, 38, 38, 0.42)' : 'rgba(52, 211, 153, 0.36)'}
-                stroke={c.betrayed ? '#dc2626' : '#34d399'}
-                strokeWidth={22 * kScale}
-              />
-              <circle r={44 * kScale} fill={c.betrayed ? '#dc2626' : '#ffffff'} />
-              {isLarge && (
-                <text
-                  y={-130}
-                  textAnchor="middle"
-                  fill="#ffffff"
-                  stroke="#04060a"
-                  strokeWidth={20}
-                  paintOrder="stroke"
-                  fontFamily="Barlow Condensed, sans-serif"
-                  fontWeight="700"
-                  fontSize="106"
-                >
-                  {c.name}
-                </text>
-              )}
-            </g>
-          ))}
-
-        {/* Revealed Enemies */}
-        {minimap.revealedKillers.map((k, idx) => (
-          <g key={idx} transform={`translate(${k.x}, ${k.y})`}>
-            <circle r={104 * kScale} fill="rgba(220, 38, 38, 0.44)" />
-            <circle
-              r={52 * kScale}
-              fill={k.chasing ? '#ff3b30' : '#ef4444'}
-              stroke="#04060a"
-              strokeWidth={18 * kScale}
-            />
-          </g>
-        ))}
-
-        {/* Active Super-Boss Marker */}
-        {minimap.superBoss && (
-          <g transform={`translate(${minimap.superBoss.x}, ${minimap.superBoss.y})`}>
-            <circle
-              r={260 * kScale}
-              fill="rgba(220, 38, 38, 0.38)"
-              stroke="#dc2626"
-              strokeWidth={34 * kScale}
-            />
-            <polygon
-              points={`0,${-130 * kScale} ${120 * kScale},0 0,${130 * kScale} ${-120 * kScale},0`}
-              fill="#dc2626"
-              stroke="#ffffff"
-              strokeWidth={22 * kScale}
-            />
-            <text
-              y={-195 * kScale}
-              textAnchor="middle"
-              fill="#ffffff"
-              stroke="#04060a"
-              strokeWidth={isLarge ? 26 : 16}
-              paintOrder="stroke"
-              fontFamily="Cinzel, Georgia, serif"
-              fontWeight="700"
-              fontSize={isLarge ? 136 : 92}
-            >
-              {minimap.superBoss.name.toUpperCase()}
-            </text>
-          </g>
-        )}
-
-        {/* UNMISTAKABLE PULSING "TÚ" PLAYER BEACON + DIRECTIONAL FLASHLIGHT CONE */}
-        <g transform={`translate(${px}, ${py})`}>
-          {/* Directional view cone */}
-          <g transform={`rotate(${deg})`}>
-            <path
-              d={`M 0 0 L ${340 * kScale} ${-145 * kScale} A ${370 * kScale} ${370 * kScale} 0 0 1 ${340 * kScale} ${145 * kScale} Z`}
-              fill="rgba(56, 189, 248, 0.24)"
-            />
-          </g>
-          {/* High-contrast cyan/white concentric radar rings */}
-          <circle
-            r={275 * kScale}
-            fill="rgba(56, 189, 248, 0.16)"
-            stroke="#38bdf8"
-            strokeWidth={22 * kScale}
-            className="animate-pulse"
-          />
-          <circle
-            r={165 * kScale}
-            fill="rgba(56, 189, 248, 0.32)"
-            stroke="#ffffff"
-            strokeWidth={20 * kScale}
-          />
-          <g transform={`rotate(${deg})`}>
-            <polygon
-              points={`${135 * kScale},0 ${-86 * kScale},${-74 * kScale} ${-44 * kScale},0 ${-86 * kScale},${74 * kScale}`}
-              fill="#ffffff"
-              stroke="#04060a"
-              strokeWidth={22 * kScale}
-            />
-          </g>
-          {/* Crisp high-contrast "TÚ" label */}
-          <text
-            y={-215 * kScale}
-            textAnchor="middle"
-            fill="#ffffff"
-            stroke="#04060a"
-            strokeWidth={isLarge ? 32 : 20}
-            paintOrder="stroke"
-            fontFamily="Barlow Condensed, sans-serif"
-            fontWeight="800"
-            fontSize={isLarge ? 168 : 118}
-            letterSpacing="8"
-          >
-            TÚ
-          </text>
-        </g>
-
-        {/* Compact Radar Off-Screen Objective Arrow & North Compass */}
-        {!isLarge && edgeObjArrow && (
-          <g transform={`translate(${edgeObjArrow.x}, ${edgeObjArrow.y}) rotate(${edgeObjArrow.deg})`}>
-            <polygon
-              points="75,0 -48,-46 -22,0 -48,46"
-              fill="#facc15"
-              stroke="#04060a"
-              strokeWidth={14}
-            />
-          </g>
-        )}
-        {!isLarge && (
-          <g transform={`translate(${vx + vw - 155}, ${vy + 165})`}>
-            <circle r={92} fill="rgba(4,6,10,0.72)" stroke="rgba(255,255,255,0.45)" strokeWidth={12} />
-            <text
-              y={34}
-              textAnchor="middle"
-              fill="#ffffff"
-              fontFamily="Cinzel, Georgia, serif"
-              fontWeight="700"
-              fontSize="94"
-            >
-              N
-            </text>
-          </g>
-        )}
-        {minimap.radarJammed && (
-          <g>
-            <rect x={vx} y={vy} width={vw} height={vh} fill="rgba(220, 38, 38, 0.12)" />
-            <text
-              x={vx + vw * 0.5}
-              y={vy + vh * 0.14}
-              textAnchor="middle"
-              fill="#fca5a5"
-              stroke="#04060a"
-              strokeWidth={isLarge ? 26 : 16}
-              paintOrder="stroke"
-              fontFamily="JetBrains Mono, monospace"
-              fontWeight="700"
-              fontSize={isLarge ? 140 : 94}
-            >
-              INTERFERENCIA DE RADAR
-            </text>
-          </g>
-        )}
-      </svg>
-    );
-  };
+  const filters: { id: LayerFilter; label: string; icon: React.ReactNode }[] = [
+    { id: 'all', label: 'Todo', icon: <Sparkles className="w-3.5 h-3.5" /> },
+    { id: 'objectives', label: 'Obj', icon: <Flag className="w-3.5 h-3.5" /> },
+    { id: 'power', label: 'Luz', icon: <Zap className="w-3.5 h-3.5" /> },
+    { id: 'cameras', label: 'Cam', icon: <Camera className="w-3.5 h-3.5" /> },
+    { id: 'loot', label: isFactoria ? 'Autos' : 'Piezas', icon: isFactoria ? <Car className="w-3.5 h-3.5" /> : <Package className="w-3.5 h-3.5" /> },
+    { id: 'danger', label: 'Riesgo', icon: <Skull className="w-3.5 h-3.5" /> },
+  ];
 
   return (
     <>
-      {/* COMPACT CORNER LOCAL RADAR — zoomed around player with unmistakable TÚ beacon */}
+      {/* COMPACT CORNER RADAR — GTA 5 style, icon-only, clean GPS route */}
       {!expanded && (
         <button
           type="button"
@@ -1368,227 +703,856 @@ export const InteractiveMinimap: React.FC<InteractiveMinimapProps> = React.memo(
             e.currentTarget.blur();
             onSetExpanded(true);
           }}
-          className="pointer-events-auto hidden md:flex [@media(max-height:520px)]:hidden flex-col gap-1.5 cursor-pointer w-[248px] group"
+          className="pointer-events-auto hidden md:flex [@media(max-height:520px)]:hidden flex-col gap-1 cursor-pointer w-[236px] group"
         >
-          <div className="flex items-center justify-between text-[11px] font-hud uppercase tracking-[0.12em] text-white hud-text-shadow">
-            <span className="font-bold truncate">
-              {guidance.locationText}
-            </span>
-            <span className="inline-flex items-center gap-1 text-white/70 shrink-0 ml-2">
-              <BindingBadge binding={mapToggleBinding} size="xs" />
-              <span>Mapa</span>
-            </span>
-          </div>
-          <div className="w-full aspect-[4/3] relative border border-white/35 group-hover:border-white/75 transition-colors shadow-[0_10px_28px_rgba(0,0,0,0.9)] overflow-hidden bg-[#06090e]">
-            <canvas
-              ref={compactCanvasRef}
-              width={320}
-              height={240}
-              className="w-full h-full block"
-            />
-          </div>
-          {activeMission && (
-            <div className="flex items-center justify-between text-[11px] font-hud tracking-[0.06em] text-white/95 hud-text-shadow">
-              <span className="truncate">
-                <span className="text-[#dc2626] mr-1">▸</span>
-                {activeMission.shortLabel}
-              </span>
-              <span className="font-mono-tabular text-[10px] text-white/75 shrink-0 ml-2">
-                {guidance.direction} {guidance.distMeters}m
-              </span>
+          <div className="w-full aspect-[4/3] relative rounded-xl border-2 border-white/35 group-hover:border-[#38bdf8]/85 transition-colors shadow-[0_12px_30px_rgba(0,0,0,0.9)] overflow-hidden bg-[#06090e]">
+            <canvas ref={compactCanvasRef} width={320} height={240} className="w-full h-full block" />
+            {/* Minimal floating zone + distance chip */}
+            <div className="absolute top-1.5 left-1.5 flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-black/75 border border-white/15 text-[10px] font-hud font-bold tracking-[0.06em] text-white">
+              <span className={`w-1.5 h-1.5 rounded-full ${minimap.sectorPower[minimap.playerSector] ? 'bg-emerald-400' : 'bg-red-500'}`} />
+              <span className="truncate max-w-[100px]">{guidance.locationText}</span>
             </div>
-          )}
+            {gpsTarget && (
+              <div className="absolute bottom-1.5 left-1.5 flex items-center gap-1 px-2 py-0.5 rounded-full bg-black/80 border border-white/15 text-[10px] font-mono-tabular font-bold text-[#38bdf8]">
+                <Navigation className="w-2.5 h-2.5" />
+                <span>{guidance.distMeters}m {guidance.direction}</span>
+              </div>
+            )}
+            <div className="absolute bottom-1.5 right-1.5 flex items-center gap-1 opacity-85 group-hover:opacity-100">
+              <BindingBadge binding={mapToggleBinding} size="xs" />
+            </div>
+          </div>
         </button>
       )}
 
-      {/* EXPANDED INTERACTIVE TACTICAL MAP — Full AI Satellite Map + Crystal-Clear Guidance */}
+      {/* FULL-SCREEN INTERACTIVE TACTICAL MAP — GTA 5 / Fortnite inspired, mobile-first */}
       {expanded && (
         <div
           role="dialog"
           aria-modal="true"
-          aria-label={isFactoria ? 'Mapa de La Factoría' : isSelva ? 'Mapa de La Selva' : 'Mapa del Vecindario'}
+          aria-label={`Mapa de ${mapTitle}`}
           data-testid="minimap-expanded"
           onPointerDown={(e) => e.stopPropagation()}
           onClick={() => onSetExpanded(false)}
-          className="fixed inset-0 z-30 pointer-events-auto bg-[#040508]/95 flex items-center justify-center p-2 sm:p-4"
+          className="fixed inset-0 z-40 pointer-events-auto bg-[#04060a] flex flex-col overflow-hidden"
         >
+          {/* FULL-BLEED INTERACTIVE SVG MAP */}
           <div
-            onPointerDown={(e) => e.stopPropagation()}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-6xl max-h-[97dvh] flex flex-col gap-2.5 [@media(max-height:560px)]:grid [@media(max-height:560px)]:grid-cols-[minmax(0,1.45fr)_minmax(220px,0.85fr)] [@media(max-height:560px)]:gap-2.5 [@media(max-height:560px)]:items-stretch"
+            className="relative flex-1 w-full h-full overflow-hidden touch-none select-none bg-[#05080d]"
           >
-            {/* Full Interactive Tactical Map Body — fills almost full height in landscape mobile! */}
-            <div className="order-2 [@media(max-height:560px)]:order-1 flex items-center justify-center min-h-0">
-              <div className="relative aspect-[4/3] h-[62vh] [@media(max-height:560px)]:h-[calc(100dvh-20px)] max-w-full max-h-full mx-auto border border-white/30 bg-[#070a0f] overflow-hidden shadow-[0_12px_36px_rgba(0,0,0,0.85)]">
-                {renderMapSvg(true)}
-              </div>
-            </div>
+            <svg
+              ref={svgRef}
+              viewBox={`${viewBox.x} ${viewBox.y} ${viewBox.w} ${viewBox.h}`}
+              preserveAspectRatio="xMidYMid meet"
+              onPointerDown={handlePointerDown}
+              onPointerMove={handlePointerMove}
+              onPointerUp={handlePointerUp}
+              onPointerCancel={handlePointerUp}
+              onWheel={handleWheel}
+              onTouchMove={handleTouchMove}
+              onTouchEnd={handleTouchEnd}
+              className={`w-full h-full block ${zoom > 1.02 ? 'cursor-grab active:cursor-grabbing' : 'cursor-crosshair'}`}
+            >
+              <rect x={0} y={0} width={W} height={H} fill="#070a0f" />
+              <image href={mapBackdrop} x={0} y={0} width={W} height={H} preserveAspectRatio="none" opacity={0.86} />
+              <rect x={0} y={0} width={W} height={H} fill="rgba(4,7,12,0.28)" />
 
-            {/* Header, Guidance, Missions, Sectors & Legend */}
-            <div className="order-1 [@media(max-height:560px)]:order-2 flex flex-col justify-between gap-2 [@media(max-height:560px)]:gap-1.5 min-h-0">
-              <div className="flex flex-col gap-2 [@media(max-height:560px)]:gap-1.5">
-                {/* Header — Title left, X Cerrar ALWAYS pinned top-right on same line */}
-                <div className="flex items-center justify-between gap-2 pb-1.5 [@media(max-height:560px)]:pb-1 border-b border-white/15">
-                  <div className="flex items-baseline gap-2 min-w-0">
-                    <span className="font-display text-base sm:text-xl [@media(max-height:560px)]:text-sm font-bold tracking-[0.14em] uppercase text-white hud-title-shadow truncate">
-                      {isFactoria ? 'La Factoría' : isSelva ? 'La Selva' : 'Vecindario'}
-                    </span>
-                    <span className="font-mono-tabular text-[10px] sm:text-xs text-white/65 shrink-0">
-                      {activeKillers}/{maxKillers}
-                      <span className="[@media(max-height:560px)]:hidden"> · {minimap.cameras.length} cámaras</span>
-                      {mapLightActive ? ' · Radar' : ''}
-                    </span>
-                  </div>
+              {/* River (Selva) */}
+              {minimap.riverRect && (
+                <g>
+                  <rect
+                    x={minimap.riverRect.x}
+                    y={minimap.riverRect.y}
+                    width={minimap.riverRect.w}
+                    height={minimap.riverRect.h}
+                    fill="rgba(14, 116, 144, 0.34)"
+                  />
+                  <line
+                    x1={minimap.riverRect.x}
+                    y1={0}
+                    x2={minimap.riverRect.x}
+                    y2={H}
+                    stroke="#38bdf8"
+                    strokeWidth={24 * invZ}
+                    strokeOpacity={0.75}
+                  />
+                </g>
+              )}
 
-                  <button
-                    type="button"
-                    aria-label="Cerrar mapa"
-                    onClick={() => onSetExpanded(false)}
-                    className="inline-flex items-center gap-1 bg-transparent border-0 p-1 -mr-1 text-xs [@media(max-height:560px)]:text-[11px] font-hud uppercase tracking-[0.14em] text-white/90 hover:text-white cursor-pointer shrink-0"
+              {/* Parking Zone (Factoría) */}
+              {minimap.parkingRect && (
+                <rect
+                  x={minimap.parkingRect.x}
+                  y={minimap.parkingRect.y}
+                  width={minimap.parkingRect.w}
+                  height={minimap.parkingRect.h}
+                  rx={32}
+                  fill="rgba(250, 204, 21, 0.14)"
+                  stroke="#facc15"
+                  strokeWidth={22 * invZ}
+                  strokeDasharray={`${80 * invZ} ${48 * invZ}`}
+                />
+              )}
+
+              {/* Sector Quadrants */}
+              {SECTOR_ORDER.map((sid) => {
+                const r = getSectorRect(sid, W, H);
+                const pwr = minimap.sectorPower[sid];
+                const isSel = activeSector === sid;
+                return (
+                  <g key={sid}>
+                    <rect
+                      x={r.rx}
+                      y={r.ry}
+                      width={r.rw}
+                      height={r.rh}
+                      fill={!pwr ? 'rgba(127, 29, 29, 0.24)' : 'transparent'}
+                      stroke={isSel ? 'rgba(56,189,248,0.6)' : 'rgba(255,255,255,0.12)'}
+                      strokeWidth={(isSel ? 24 : 12) * invZ}
+                      pointerEvents="none"
+                    />
+                    <text
+                      x={r.rx + (sid.endsWith('W') ? 190 : r.rw - 190)}
+                      y={r.ry + (sid.startsWith('N') ? 270 : r.rh - 150)}
+                      textAnchor={sid.endsWith('W') ? 'start' : 'end'}
+                      fill={!pwr ? 'rgba(248,113,113,0.85)' : 'rgba(255,255,255,0.45)'}
+                      stroke="#04060a"
+                      strokeWidth={26 * invZ}
+                      paintOrder="stroke"
+                      fontFamily="Cinzel, Georgia, serif"
+                      fontWeight="700"
+                      fontSize={210 * invZ}
+                      letterSpacing="12"
+                      pointerEvents="none"
+                    >
+                      {sid}
+                    </text>
+                  </g>
+                );
+              })}
+
+              {/* Roads */}
+              {minimap.roads.map((r, i) => (
+                <rect
+                  key={i}
+                  x={r.x}
+                  y={r.y}
+                  width={r.w}
+                  height={r.h}
+                  fill={isSelva ? 'rgba(120, 90, 56, 0.26)' : 'rgba(148, 163, 184, 0.16)'}
+                  stroke={isFactoria ? 'rgba(250, 204, 21, 0.24)' : 'rgba(255, 255, 255, 0.12)'}
+                  strokeWidth={8 * invZ}
+                  pointerEvents="none"
+                />
+              ))}
+
+              {/* Vent Tunnels (Factoría) */}
+              {showLayer('loot') &&
+                minimap.ventTunnels.map((vt, idx) => {
+                  if (vt.points.length < 2) return null;
+                  const p0 = vt.points[0];
+                  const p1 = vt.points[vt.points.length - 1];
+                  return (
+                    <line
+                      key={`vt-${idx}`}
+                      x1={p0.x}
+                      y1={p0.y}
+                      x2={p1.x}
+                      y2={p1.y}
+                      stroke="#38bdf8"
+                      strokeOpacity={0.65}
+                      strokeWidth={24 * invZ}
+                      strokeDasharray={`${72 * invZ} ${48 * invZ}`}
+                      pointerEvents="none"
+                    />
+                  );
+                })}
+
+              {/* Building Footprints with clean ICON badges (zero cluttered text!) */}
+              {minimap.shelters.map((s) => {
+                const col = getBuildingColors(s.category, s.hasSecondFloor);
+                const major = isMajorLandmark(s.category, s.isCameraRoom);
+                const glyph = getBuildingGlyph(s.category);
+                const cx = s.bounds.x + s.bounds.w * 0.5;
+                const cy = s.bounds.y + s.bounds.h * 0.5;
+                return (
+                  <g
+                    key={s.id}
+                    className="cursor-pointer"
+                    onClick={(e) =>
+                      selectPoiStop(e, {
+                        id: s.id,
+                        label: s.shortName,
+                        x: cx,
+                        y: cy,
+                        color: col.badge,
+                        kind: 'building',
+                        meta: s.hasSecondFloor ? '2 pisos' : s.sector,
+                      })
+                    }
                   >
-                    <X className="w-4 h-4" strokeWidth={2.4} />
-                    <span>Cerrar</span>
-                  </button>
-                </div>
-
-                {/* Clean Compact Guidance Card: Estás en -> Próximo paso */}
-                <div
-                  data-testid="minimap-guidance"
-                  className="flex flex-wrap [@media(max-height:560px)]:flex-col items-start sm:items-center [@media(max-height:560px)]:items-start justify-between gap-x-6 gap-y-1 [@media(max-height:560px)]:bg-white/[0.04] [@media(max-height:560px)]:border [@media(max-height:560px)]:border-white/10 [@media(max-height:560px)]:px-2.5 [@media(max-height:560px)]:py-1.5 text-xs sm:text-sm [@media(max-height:560px)]:text-[11px] font-hud tracking-[0.05em] text-white hud-text-shadow"
-                >
-                  <span className="leading-snug">
-                    <span className="text-[#38bdf8] font-bold uppercase mr-1.5">Estás en:</span>
-                    <span className="font-semibold">{guidance.locationText}</span>
-                  </span>
-                  <span className="leading-snug">
-                    <span className="text-[#dc2626] font-bold uppercase mr-1.5">▸ Paso:</span>
-                    <span className="font-semibold">{guidance.stepText}</span>
-                  </span>
-                </div>
-
-                {/* Mission Progress Row (hidden on ultra-compact landscape to avoid text clutter) */}
-                <div className="flex [@media(max-height:560px)]:hidden flex-wrap items-center gap-x-4 gap-y-1 text-xs font-hud tracking-[0.08em]">
-                  {missions.map((m) => {
-                    const isCurrent = activeMission?.id === m.id && !m.done;
-                    return (
-                      <button
-                        key={m.id}
-                        type="button"
-                        onClick={() => setSelectedSector(m.sector)}
-                        className={`inline-flex items-center gap-1.5 pb-0.5 border-b transition-colors cursor-pointer ${
-                          m.done
-                            ? 'border-transparent text-white/35 line-through'
-                            : isCurrent
-                              ? 'border-[#dc2626] text-white font-semibold'
-                              : 'border-transparent text-white/70 hover:text-white'
-                        }`}
-                      >
-                        <span>{m.shortLabel}</span>
-                        <span className="font-mono-tabular text-[10px] text-white/50">{m.sector}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {/* Sector Selector + Concise Sector Details */}
-                <div className="flex flex-col gap-1.5 [@media(max-height:560px)]:gap-1 pt-1 border-t border-white/10">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-3.5 [@media(max-height:560px)]:gap-2.5">
-                      {SECTOR_ORDER.map((sid) => {
-                        const sel = activeSector === sid;
-                        const pwr = minimap.sectorPower[sid];
-                        return (
-                          <button
-                            key={sid}
-                            type="button"
-                            data-sector-btn={sid}
-                            onClick={() => setSelectedSector(sid)}
-                            className={`font-mono-tabular text-xs [@media(max-height:560px)]:text-[11px] font-bold tracking-[0.14em] pb-0.5 border-b-2 transition-colors cursor-pointer ${
-                              sel
-                                ? 'border-[#dc2626] text-white'
-                                : !pwr
-                                  ? 'border-transparent text-white/40 hover:text-white'
-                                  : 'border-transparent text-white/65 hover:text-white'
-                            }`}
-                          >
-                            {sid}
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    <div className="flex items-center gap-2 font-hud text-xs [@media(max-height:560px)]:text-[11px] uppercase tracking-[0.1em] shrink-0">
-                      <span className="font-bold text-white [@media(max-height:560px)]:hidden">
-                        {sectorInfo.code} · {sectorInfo.name}
-                      </span>
-                      <span
-                        className={`font-mono-tabular text-[10px] ${
-                          sectorInfo.powered ? 'text-emerald-400' : 'text-red-400'
-                        }`}
-                      >
-                        {sectorInfo.powered ? 'Luz ON' : 'Sin luz'}
-                      </span>
-                    </div>
-                  </div>
-
-                  <div
-                    className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs [@media(max-height:560px)]:text-[11px] font-hud tracking-[0.04em] [@media(max-height:560px)]:max-h-[76px] [@media(max-height:560px)]:overflow-y-auto"
-                    data-testid="sector-details"
-                  >
-                    {sectorInfo.entries.map((entry, i) => (
-                      <React.Fragment key={i}>
-                        {i > 0 && <span className="text-white/25">·</span>}
-                        <span
-                          className={
-                            entry.emphasis === 'danger'
-                              ? 'text-white font-bold underline decoration-[#dc2626] underline-offset-2'
-                              : entry.emphasis === 'bright'
-                                ? 'text-white font-semibold'
-                                : entry.emphasis === 'dim'
-                                  ? 'text-white/35 line-through'
-                                  : 'text-white/70'
-                          }
+                    <rect
+                      x={s.bounds.x}
+                      y={s.bounds.y}
+                      width={s.bounds.w}
+                      height={s.bounds.h}
+                      rx={22}
+                      fill={col.fill}
+                      stroke={col.stroke}
+                      strokeWidth={(major ? 22 : 12) * invZ}
+                    />
+                    {major && glyph && (
+                      <g transform={`translate(${cx}, ${cy})`}>
+                        <circle
+                          r={148 * invZ}
+                          fill={col.badge}
+                          fillOpacity={0.92}
+                          stroke="#04060a"
+                          strokeWidth={24 * invZ}
+                        />
+                        <text
+                          y={54 * invZ}
+                          textAnchor="middle"
+                          fill="#ffffff"
+                          fontFamily="Barlow Condensed, sans-serif"
+                          fontWeight="800"
+                          fontSize={160 * invZ}
                         >
-                          {entry.label}
-                        </span>
-                      </React.Fragment>
-                    ))}
-                  </div>
-                </div>
-              </div>
+                          {glyph}
+                        </text>
+                      </g>
+                    )}
+                    {/* Only show short label when zoomed in past 1.5x */}
+                    {zoom >= 1.5 && (
+                      <text
+                        x={cx}
+                        y={s.bounds.y + s.bounds.h - 28 * invZ}
+                        textAnchor="middle"
+                        fill="#ffffff"
+                        stroke="#04060a"
+                        strokeWidth={20 * invZ}
+                        paintOrder="stroke"
+                        fontFamily="Barlow Condensed, sans-serif"
+                        fontWeight="700"
+                        fontSize={118 * invZ}
+                        pointerEvents="none"
+                      >
+                        {s.shortName}
+                      </text>
+                    )}
+                  </g>
+                );
+              })}
 
-              {/* Clean Minimal Legend pinned at bottom */}
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-1.5 border-t border-white/12 text-[10px] sm:text-[11px] text-white/70 font-mono-tabular">
-                <span className="inline-flex items-center gap-1 text-white font-semibold">
-                  <i className="inline-block w-2 h-2 rounded-full border-2 border-[#38bdf8] bg-white" /> Tú
+              {/* GPS Dashed Route Line (to Waypoint or Active Mission) */}
+              {gpsTarget && (
+                <g pointerEvents="none">
+                  <line
+                    x1={minimap.playerX}
+                    y1={minimap.playerY}
+                    x2={gpsTarget.x}
+                    y2={gpsTarget.y}
+                    stroke="#04060a"
+                    strokeOpacity={0.65}
+                    strokeWidth={46 * invZ}
+                    strokeDasharray={`${110 * invZ} ${68 * invZ}`}
+                  />
+                  <line
+                    x1={minimap.playerX}
+                    y1={minimap.playerY}
+                    x2={gpsTarget.x}
+                    y2={gpsTarget.y}
+                    stroke={gpsTarget.isCustom ? '#facc15' : '#38bdf8'}
+                    strokeWidth={28 * invZ}
+                    strokeDasharray={`${110 * invZ} ${68 * invZ}`}
+                  />
+                </g>
+              )}
+
+              {/* Stealable Cars (Factoría) */}
+              {showLayer('loot') &&
+                minimap.cars.map((c) => (
+                  <g
+                    key={c.id}
+                    transform={`translate(${c.x}, ${c.y})`}
+                    className="cursor-pointer"
+                    onClick={(e) =>
+                      selectPoiStop(e, {
+                        id: c.id,
+                        label: c.broken ? 'Auto dañado' : c.hasKey ? 'Auto (Llave)' : 'Auto',
+                        x: c.x,
+                        y: c.y,
+                        color: c.broken ? '#52525b' : c.hasKey ? '#22c55e' : '#eab308',
+                        kind: 'car',
+                      })
+                    }
+                  >
+                    <circle
+                      r={104 * invZ}
+                      fill={c.broken ? '#27272a' : c.hasKey ? '#16a34a' : '#ca8a04'}
+                      stroke="#04060a"
+                      strokeWidth={22 * invZ}
+                    />
+                    <rect
+                      x={-48 * invZ}
+                      y={-28 * invZ}
+                      width={96 * invZ}
+                      height={56 * invZ}
+                      rx={14 * invZ}
+                      fill="#ffffff"
+                    />
+                  </g>
+                ))}
+
+              {/* Power Breakers & Stations */}
+              {showLayer('power') &&
+                minimap.breakers.map((b) => (
+                  <g
+                    key={b.id}
+                    transform={`translate(${b.x}, ${b.y})`}
+                    className="cursor-pointer"
+                    onClick={(e) =>
+                      selectPoiStop(e, {
+                        id: b.id,
+                        label: b.powered ? 'Luz ON' : 'Sin Luz',
+                        x: b.x,
+                        y: b.y,
+                        color: b.powered ? '#fbbf24' : '#ef4444',
+                        kind: 'breaker',
+                        meta: b.sector,
+                      })
+                    }
+                  >
+                    <circle
+                      r={118 * invZ}
+                      fill={b.powered ? 'rgba(15,23,42,0.88)' : 'rgba(220,38,38,0.88)'}
+                      stroke={b.powered ? '#f59e0b' : '#ffffff'}
+                      strokeWidth={22 * invZ}
+                    />
+                    <polygon
+                      points={`${18 * invZ},${-64 * invZ} ${-44 * invZ},${12 * invZ} ${4 * invZ},${12 * invZ} ${-18 * invZ},${64 * invZ} ${44 * invZ},${-12 * invZ} ${-4 * invZ},${-12 * invZ}`}
+                      fill={b.powered ? '#fbbf24' : '#ffffff'}
+                    />
+                  </g>
+                ))}
+
+              {/* CCTV Cameras */}
+              {showLayer('cameras') &&
+                minimap.cameras.map((cam) => (
+                  <g
+                    key={cam.id}
+                    transform={`translate(${cam.x}, ${cam.y})`}
+                    className="cursor-pointer"
+                    onClick={(e) =>
+                      selectPoiStop(e, {
+                        id: cam.id,
+                        label: `Cam ${cam.code}`,
+                        x: cam.x,
+                        y: cam.y,
+                        color: cam.powered ? '#38bdf8' : '#ef4444',
+                        kind: 'camera',
+                        meta: cam.powered ? 'ON' : 'OFF',
+                      })
+                    }
+                  >
+                    <circle
+                      r={72 * invZ}
+                      fill={cam.powered ? 'rgba(14,165,233,0.85)' : 'rgba(220,38,38,0.8)'}
+                      stroke="#04060a"
+                      strokeWidth={18 * invZ}
+                    />
+                    <circle r={26 * invZ} fill="#ffffff" />
+                  </g>
+                ))}
+
+              {/* Charging Outlets with Tablet */}
+              {showLayer('cameras') &&
+                minimap.chargingOutlets.map((o) =>
+                  o.hasTablet ? (
+                    <g key={o.id} transform={`translate(${o.x}, ${o.y})`}>
+                      <circle r={130 * invZ} fill="#0891b2" stroke="#22d3ee" strokeWidth={24 * invZ} />
+                      <rect x={-44 * invZ} y={-30 * invZ} width={88 * invZ} height={60 * invZ} rx={10 * invZ} fill="#ffffff" />
+                    </g>
+                  ) : null
+                )}
+
+              {/* Escape Parts / Supply Drops / Power-ups */}
+              {showLayer('loot') &&
+                minimap.escapeParts
+                  .filter((ep) => !ep.collected)
+                  .map((ep) => (
+                    <g
+                      key={ep.id}
+                      transform={`translate(${ep.x}, ${ep.y})`}
+                      className="cursor-pointer"
+                      onClick={(e) =>
+                        selectPoiStop(e, {
+                          id: ep.id,
+                          label: ep.label,
+                          x: ep.x,
+                          y: ep.y,
+                          color: '#38bdf8',
+                          kind: 'objective',
+                          meta: ep.sector,
+                        })
+                      }
+                    >
+                      <polygon
+                        points={`0,${-145 * invZ} ${145 * invZ},0 0,${145 * invZ} ${-145 * invZ},0`}
+                        fill="#ffffff"
+                        stroke="#04060a"
+                        strokeWidth={28 * invZ}
+                      />
+                      <polygon
+                        points={`0,${-75 * invZ} ${75 * invZ},0 0,${75 * invZ} ${-75 * invZ},0`}
+                        fill="#0284c7"
+                      />
+                    </g>
+                  ))}
+
+              {showLayer('loot') &&
+                minimap.supplyDrops.map((drop) => (
+                  <g
+                    key={drop.id}
+                    transform={`translate(${drop.x}, ${drop.y})`}
+                    className="cursor-pointer"
+                    onClick={(e) =>
+                      selectPoiStop(e, {
+                        id: drop.id,
+                        label: 'Suministro',
+                        x: drop.x,
+                        y: drop.y,
+                        color: '#f59e0b',
+                        kind: 'drop',
+                        meta: drop.sector,
+                      })
+                    }
+                  >
+                    <circle r={155 * invZ} fill="rgba(245,158,11,0.3)" stroke="#f59e0b" strokeWidth={24 * invZ} className="animate-pulse" />
+                    <rect x={-64 * invZ} y={-64 * invZ} width={128 * invZ} height={128 * invZ} rx={16 * invZ} fill="#f59e0b" stroke="#04060a" strokeWidth={22 * invZ} />
+                  </g>
+                ))}
+
+              {showLayer('loot') &&
+                minimap.powerUps.map((p, idx) => (
+                  <g key={`${p.kind}-${idx}`} transform={`translate(${p.x}, ${p.y})`}>
+                    <circle
+                      r={76 * invZ}
+                      fill={p.kind === 'tablet_cctv' ? '#0ea5e9' : '#eab308'}
+                      stroke="#04060a"
+                      strokeWidth={18 * invZ}
+                    />
+                  </g>
+                ))}
+
+              {/* Puzzles */}
+              {showLayer('objectives') &&
+                minimap.puzzles.map((pz, idx) => (
+                  <g
+                    key={pz.id}
+                    transform={`translate(${pz.x}, ${pz.y})`}
+                    className="cursor-pointer"
+                    onClick={(e) =>
+                      selectPoiStop(e, {
+                        id: pz.id,
+                        label: pz.shortLabel,
+                        x: pz.x,
+                        y: pz.y,
+                        floor: pz.floor,
+                        color: pz.solved ? '#4ade80' : '#c084fc',
+                        kind: 'puzzle',
+                        meta: pz.solved ? '✓' : pz.floor === 1 ? 'P2' : 'PB',
+                      })
+                    }
+                  >
+                    <polygon
+                      points={`0,${-138 * invZ} ${138 * invZ},0 0,${138 * invZ} ${-138 * invZ},0`}
+                      fill={pz.solved ? '#16a34a' : '#9333ea'}
+                      stroke="#04060a"
+                      strokeWidth={24 * invZ}
+                    />
+                    <text
+                      y={42 * invZ}
+                      textAnchor="middle"
+                      fill="#ffffff"
+                      fontFamily="JetBrains Mono, monospace"
+                      fontWeight="800"
+                      fontSize={96 * invZ}
+                    >
+                      {pz.solved ? '✓' : idx + 1}
+                    </text>
+                  </g>
+                ))}
+
+              {/* Escape Routes */}
+              {showLayer('objectives') &&
+                minimap.escapeRoutes.map((er) => (
+                  <g
+                    key={er.id}
+                    transform={`translate(${er.x}, ${er.y})`}
+                    className="cursor-pointer"
+                    onClick={(e) =>
+                      selectPoiStop(e, {
+                        id: er.id,
+                        label: er.name,
+                        x: er.x,
+                        y: er.y,
+                        color: er.ready ? '#22c55e' : '#e2e8f0',
+                        kind: 'escape',
+                        meta: er.ready ? 'LISTO' : 'BLOQ',
+                      })
+                    }
+                  >
+                    <circle
+                      r={195 * invZ}
+                      fill={er.ready ? 'rgba(34,197,94,0.34)' : 'rgba(15,23,42,0.75)'}
+                      stroke={er.ready ? '#4ade80' : '#ffffff'}
+                      strokeWidth={28 * invZ}
+                    />
+                    <polygon
+                      points={`0,${-88 * invZ} ${78 * invZ},${62 * invZ} ${-78 * invZ},${62 * invZ}`}
+                      fill={er.ready ? '#4ade80' : '#ffffff'}
+                    />
+                  </g>
+                ))}
+
+              {/* Secret Escape */}
+              {showLayer('objectives') && minimap.secretEscape && (
+                <g
+                  transform={`translate(${minimap.secretEscape.x}, ${minimap.secretEscape.y})`}
+                  className="cursor-pointer"
+                  onClick={(e) =>
+                    selectPoiStop(e, {
+                      id: 'secret_esc',
+                      label: minimap.secretEscape!.name,
+                      x: minimap.secretEscape!.x,
+                      y: minimap.secretEscape!.y,
+                      color: '#facc15',
+                      kind: 'escape',
+                      meta: '★',
+                    })
+                  }
+                >
+                  <circle r={220 * invZ} fill="rgba(250,204,21,0.3)" stroke="#facc15" strokeWidth={30 * invZ} className="animate-pulse" />
+                  <text y={68 * invZ} textAnchor="middle" fill="#facc15" stroke="#04060a" strokeWidth={24 * invZ} paintOrder="stroke" fontSize={190 * invZ} fontWeight="900">
+                    ★
+                  </text>
+                </g>
+              )}
+
+              {/* Companions */}
+              {minimap.companions
+                .filter((c) => c.alive)
+                .map((c) => (
+                  <g
+                    key={c.id}
+                    transform={`translate(${c.x}, ${c.y})`}
+                    className="cursor-pointer"
+                    onClick={(e) =>
+                      selectPoiStop(e, {
+                        id: c.id,
+                        label: c.name,
+                        x: c.x,
+                        y: c.y,
+                        color: c.betrayed ? '#dc2626' : '#34d399',
+                        kind: 'companion',
+                        meta: c.betrayed ? '!' : 'OK',
+                      })
+                    }
+                  >
+                    <circle
+                      r={102 * invZ}
+                      fill={c.betrayed ? '#dc2626' : '#10b981'}
+                      stroke="#04060a"
+                      strokeWidth={22 * invZ}
+                    />
+                    <circle r={36 * invZ} fill="#ffffff" />
+                  </g>
+                ))}
+
+              {/* Danger: Revealed Killers & Super-Boss */}
+              {showLayer('danger') &&
+                minimap.revealedKillers.map((k, idx) => (
+                  <g key={idx} transform={`translate(${k.x}, ${k.y})`} pointerEvents="none">
+                    <circle r={108 * invZ} fill="rgba(220,38,38,0.38)" />
+                    <circle r={56 * invZ} fill={k.chasing ? '#ff3b30' : '#ef4444'} stroke="#04060a" strokeWidth={18 * invZ} />
+                  </g>
+                ))}
+
+              {showLayer('danger') && minimap.superBoss && (
+                <g
+                  transform={`translate(${minimap.superBoss.x}, ${minimap.superBoss.y})`}
+                  className="cursor-pointer"
+                  onClick={(e) =>
+                    selectPoiStop(e, {
+                      id: 'super_boss',
+                      label: minimap.superBoss!.name,
+                      x: minimap.superBoss!.x,
+                      y: minimap.superBoss!.y,
+                      color: '#dc2626',
+                      kind: 'boss',
+                      meta: 'JEFE',
+                    })
+                  }
+                >
+                  <circle r={255 * invZ} fill="rgba(220,38,38,0.34)" stroke="#ef4444" strokeWidth={30 * invZ} className="animate-pulse" />
+                  <polygon
+                    points={`0,${-135 * invZ} ${135 * invZ},0 0,${135 * invZ} ${-135 * invZ},0`}
+                    fill="#dc2626"
+                    stroke="#ffffff"
+                    strokeWidth={24 * invZ}
+                  />
+                </g>
+              )}
+
+              {/* Active Mission Pulse Ring */}
+              {activeMission && (
+                <circle
+                  cx={activeMission.x}
+                  cy={activeMission.y}
+                  r={245 * invZ}
+                  fill="none"
+                  stroke="#38bdf8"
+                  strokeWidth={26 * invZ}
+                  strokeDasharray={`${80 * invZ} ${50 * invZ}`}
+                  pointerEvents="none"
+                />
+              )}
+
+              {/* Custom GPS Waypoint Pin */}
+              {waypoint && (
+                <g transform={`translate(${waypoint.x}, ${waypoint.y})`} pointerEvents="none">
+                  <circle r={175 * invZ} fill="rgba(250,204,21,0.22)" stroke="#facc15" strokeWidth={24 * invZ} className="animate-pulse" />
+                  <polygon
+                    points={`0,0 ${-95 * invZ},${-190 * invZ} ${95 * invZ},${-190 * invZ}`}
+                    fill="#facc15"
+                    stroke="#04060a"
+                    strokeWidth={22 * invZ}
+                  />
+                  <circle cy={-190 * invZ} r={96 * invZ} fill="#facc15" stroke="#04060a" strokeWidth={22 * invZ} />
+                  <circle cy={-190 * invZ} r={34 * invZ} fill="#04060a" />
+                </g>
+              )}
+
+              {/* PLAYER BEACON (GTA 5 / Fortnite arrow) */}
+              <g transform={`translate(${minimap.playerX}, ${minimap.playerY})`} pointerEvents="none">
+                <g transform={`rotate(${(minimap.playerFacing * 180) / Math.PI})`}>
+                  <path
+                    d={`M 0 0 L ${380 * invZ} ${-160 * invZ} A ${410 * invZ} ${410 * invZ} 0 0 1 ${380 * invZ} ${160 * invZ} Z`}
+                    fill="rgba(56,189,248,0.26)"
+                  />
+                  <polygon
+                    points={`${165 * invZ},0 ${-105 * invZ},${-94 * invZ} ${-52 * invZ},0 ${-105 * invZ},${94 * invZ}`}
+                    fill="#ffffff"
+                    stroke="#04060a"
+                    strokeWidth={28 * invZ}
+                  />
+                </g>
+                <circle r={240 * invZ} fill="none" stroke="#38bdf8" strokeWidth={22 * invZ} className="animate-pulse" />
+              </g>
+
+              {minimap.radarJammed && (
+                <rect x={0} y={0} width={W} height={H} fill="rgba(220,38,38,0.14)" pointerEvents="none" />
+              )}
+            </svg>
+
+            {/* FLOATING TOP BAR — Minimal, icon-first, mobile-friendly */}
+            <div className="absolute top-2.5 left-2.5 right-2.5 flex items-center justify-between gap-2 pointer-events-none">
+              <div
+                data-testid="minimap-guidance"
+                className="pointer-events-auto flex items-center gap-2.5 px-3 py-1.5 rounded-full bg-black/80 backdrop-blur-md border border-white/20 shadow-lg min-w-0"
+              >
+                <span className="font-display text-xs sm:text-sm font-bold tracking-[0.12em] uppercase text-white truncate">
+                  {mapTitle}
                 </span>
-                {!isFactoria && (
-                  <span className="inline-flex items-center gap-1">
-                    <i className="inline-block w-2 h-2 border border-white rotate-45" /> Piezas
+                <span className="w-px h-3.5 bg-white/20 shrink-0" />
+                <span className="inline-flex items-center gap-1 font-mono-tabular text-[11px] font-bold text-red-400 shrink-0">
+                  <Skull className="w-3.5 h-3.5" />
+                  {activeKillers}/{maxKillers}
+                </span>
+                <span className="inline-flex items-center gap-1 font-mono-tabular text-[11px] font-bold text-amber-300 shrink-0">
+                  {poweredCount > 0 ? <Zap className="w-3.5 h-3.5" /> : <ZapOff className="w-3.5 h-3.5 text-red-400" />}
+                  {poweredCount}/4
+                </span>
+                {mapLightActive && (
+                  <span className="hidden sm:inline-flex items-center gap-1 font-mono-tabular text-[10px] font-bold text-sky-300 shrink-0">
+                    <Sparkles className="w-3 h-3" /> ON
                   </span>
                 )}
-                {isFactoria && (
+                {gpsTarget && (
                   <>
-                    <span className="inline-flex items-center gap-1">
-                      <i className="inline-block w-2.5 h-1.5 bg-[#eab308]" /> Autos
-                    </span>
-                    <span className="inline-flex items-center gap-1">
-                      <i className="inline-block w-2.5 h-0.5 bg-[#38bdf8]" /> Ductos
+                    <span className="w-px h-3.5 bg-white/20 shrink-0 hidden sm:block" />
+                    <span className="hidden sm:inline-flex items-center gap-1 font-mono-tabular text-[11px] font-bold text-[#38bdf8] shrink-0">
+                      <Navigation className="w-3 h-3" />
+                      {guidance.distMeters}m {guidance.direction}
                     </span>
                   </>
                 )}
-                <span className="inline-flex items-center gap-1">
-                  <i className="inline-block w-2 h-2 rounded-full bg-[#38bdf8]" /> Cám
-                </span>
-                <span className="inline-flex items-center gap-1">
-                  <i className="inline-block w-2 h-2 bg-[#c084fc] rotate-45" /> Puzzle
-                </span>
-                <span className="inline-flex items-center gap-1">
-                  <i className="inline-block w-2 h-2 bg-[#dc2626] rotate-45" /> {bossLegendLabel}
-                </span>
-                <span className="inline-flex items-center gap-1">
-                  <i className="inline-block w-2 h-2 rounded-full bg-[#4ade80]" /> {escapeLegendLabel}
-                </span>
+              </div>
+
+              <button
+                type="button"
+                aria-label="Cerrar mapa"
+                onClick={() => onSetExpanded(false)}
+                className="pointer-events-auto inline-flex items-center justify-center w-9 h-9 sm:w-auto sm:h-9 sm:px-3 gap-1.5 rounded-full bg-black/85 hover:bg-red-600/80 backdrop-blur-md border border-white/25 text-white cursor-pointer transition-colors shrink-0"
+              >
+                <X className="w-4 h-4" strokeWidth={2.5} />
+                <span className="hidden sm:inline text-xs font-hud uppercase tracking-[0.12em] font-bold">Cerrar</span>
+              </button>
+            </div>
+
+            {/* FLOATING FILTER CHIPS (icon-first pills) */}
+            <div className="absolute top-14 left-2.5 flex items-center gap-1.5 overflow-x-auto max-w-[calc(100%-70px)] no-scrollbar pointer-events-auto">
+              {filters.map((f) => {
+                const active = activeFilter === f.id;
+                return (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setActiveFilter(f.id)}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full text-[11px] font-hud font-bold uppercase tracking-[0.06em] border backdrop-blur-md transition-colors cursor-pointer shrink-0 ${
+                      active
+                        ? 'bg-[#38bdf8] text-black border-[#38bdf8]'
+                        : 'bg-black/75 text-white/80 border-white/20 hover:border-white/45'
+                    }`}
+                  >
+                    {f.icon}
+                    <span className="hidden sm:inline">{f.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* FLOATING ZOOM & CENTER CONTROLS (right side, touch-friendly) */}
+            <div className="absolute right-2.5 top-1/2 -translate-y-1/2 flex flex-col gap-1.5 pointer-events-auto">
+              <button
+                type="button"
+                aria-label="Acercar"
+                onClick={() => setZoom((z) => Math.min(3.5, z * 1.35))}
+                className="w-9 h-9 rounded-full bg-black/80 hover:bg-white/15 backdrop-blur-md border border-white/25 text-white flex items-center justify-center cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                aria-label="Alejar"
+                onClick={() =>
+                  setZoom((z) => {
+                    const next = Math.max(1, z * 0.74);
+                    if (next <= 1.02) setPan({ x: 0, y: 0 });
+                    return next;
+                  })
+                }
+                className="w-9 h-9 rounded-full bg-black/80 hover:bg-white/15 backdrop-blur-md border border-white/25 text-white flex items-center justify-center cursor-pointer"
+              >
+                <Minus className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                aria-label="Centrar en mí"
+                onClick={handleCenterPlayer}
+                className="w-9 h-9 rounded-full bg-[#38bdf8]/90 hover:bg-[#38bdf8] backdrop-blur-md border border-white/40 text-black flex items-center justify-center cursor-pointer shadow-lg"
+              >
+                <LocateFixed className="w-4 h-4" strokeWidth={2.5} />
+              </button>
+              {zoom > 1.05 && (
+                <button
+                  type="button"
+                  aria-label="Ver todo"
+                  onClick={handleResetView}
+                  className="w-9 h-9 rounded-full bg-black/80 hover:bg-white/15 backdrop-blur-md border border-white/25 text-white flex items-center justify-center cursor-pointer text-[10px] font-mono-tabular font-bold"
+                >
+                  1x
+                </button>
+              )}
+            </div>
+
+            {/* INTERACTIVE SELECTED POI MINI-CARD (appears only when tapping a blip!) */}
+            {selectedPoi && selectedPoiDistance && (
+              <div
+                data-testid="sector-details"
+                className="pointer-events-auto absolute bottom-16 left-2.5 right-2.5 sm:right-auto sm:w-auto flex items-center justify-between gap-3 px-3 py-2 rounded-2xl bg-black/88 backdrop-blur-md border border-white/25 shadow-2xl"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span className="w-3 h-3 rounded-full shrink-0" style={{ backgroundColor: selectedPoi.color }} />
+                  <div className="min-w-0">
+                    <div className="text-xs sm:text-sm font-hud font-bold text-white truncate">
+                      {selectedPoi.label}
+                    </div>
+                    <div className="flex items-center gap-1.5 text-[10px] font-mono-tabular text-white/70">
+                      <span>{selectedPoiDistance.m}m {selectedPoiDistance.dir}</span>
+                      {selectedPoi.meta && <span>· {selectedPoi.meta}</span>}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {selectedPoi.kind === 'waypoint' ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setWaypoint(null);
+                        setSelectedPoi(null);
+                      }}
+                      className="px-2.5 py-1.5 rounded-full bg-red-500/85 text-white text-[10px] font-hud font-bold uppercase cursor-pointer"
+                    >
+                      Quitar
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setWaypoint({ x: selectedPoi.x, y: selectedPoi.y })}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-[#facc15] text-black text-[10px] font-hud font-bold uppercase cursor-pointer"
+                    >
+                      <MapPin className="w-3 h-3" />
+                      Ruta
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    aria-label="Cerrar detalle"
+                    onClick={() => setSelectedPoi(null)}
+                    className="w-7 h-7 rounded-full bg-white/10 text-white/80 flex items-center justify-center cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* FLOATING BOTTOM BAR — Sector jump pills + compact icon legend */}
+            <div className="absolute bottom-2.5 left-2.5 right-2.5 flex items-center justify-between gap-2 pointer-events-none">
+              <div className="pointer-events-auto flex items-center gap-1 p-1 rounded-full bg-black/80 backdrop-blur-md border border-white/20">
+                {SECTOR_ORDER.map((sid) => {
+                  const sel = activeSector === sid;
+                  const pwr = minimap.sectorPower[sid];
+                  return (
+                    <button
+                      key={sid}
+                      type="button"
+                      data-sector-btn={sid}
+                      title={SECTOR_NAMES[sid]}
+                      onClick={() => handleJumpSector(sid)}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-mono-tabular font-bold transition-colors cursor-pointer ${
+                        sel ? 'bg-white text-black' : 'text-white/75 hover:text-white'
+                      }`}
+                    >
+                      <span className={`w-1.5 h-1.5 rounded-full ${pwr ? 'bg-emerald-400' : 'bg-red-500'}`} />
+                      {sid}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Ultra-compact icon legend (zero prose!) */}
+              <div className="pointer-events-auto hidden md:flex items-center gap-3 px-3 py-1.5 rounded-full bg-black/80 backdrop-blur-md border border-white/20 text-[10px] font-mono-tabular text-white/80">
+                <span className="inline-flex items-center gap-1 text-white"><Crosshair className="w-3 h-3 text-[#38bdf8]" /> Tú</span>
+                <span className="inline-flex items-center gap-1"><MapPin className="w-3 h-3 text-[#facc15]" /> Pin</span>
+                <span className="inline-flex items-center gap-1"><Puzzle className="w-3 h-3 text-[#c084fc]" /> Pz</span>
+                <span className="inline-flex items-center gap-1"><Flag className="w-3 h-3 text-[#4ade80]" /> Salida</span>
+                <span className="inline-flex items-center gap-1"><Star className="w-3 h-3 text-[#facc15]" /> ★</span>
+                <span className="inline-flex items-center gap-1"><Users className="w-3 h-3 text-[#34d399]" /> Aliado</span>
+                <span className="inline-flex items-center gap-1"><Skull className="w-3 h-3 text-[#ef4444]" /> Jefe</span>
               </div>
             </div>
           </div>
